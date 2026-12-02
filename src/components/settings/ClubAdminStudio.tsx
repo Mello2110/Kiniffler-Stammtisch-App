@@ -1,11 +1,14 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
+import { getDoc } from "firebase/firestore";
+import { useAuth } from "@/contexts/AuthContext";
 import { useClub } from "@/contexts/ClubContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { ALL_GAME_PLUGINS } from "@/games/registry";
 import { generateClubThemeTokens } from "@/lib/oklchTheme";
 import { DEFAULT_PRIMARY_HEX, DEFAULT_ACCENT_HEX, DEFAULT_HALL_OF_FAME_CATEGORIES } from "@/lib/defaultRuleset";
+import { normalizePaypalMeHandle } from "@/lib/paymentUtils";
 import { ClubRulesetEditor } from "./ClubRulesetEditor";
 import { ClubInviteManager } from "./ClubInviteManager";
 import { ClubLogo } from "@/components/common/ClubLogo";
@@ -27,7 +30,10 @@ import {
     Trash2,
     Calendar,
     Loader2,
-    Image as ImageIcon
+    Image as ImageIcon,
+    AlertTriangle,
+    Save,
+    ExternalLink
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -94,11 +100,89 @@ const THEME_PRESETS = [
 
 type StudioTab = "design" | "games" | "cash" | "invites" | "rules";
 
+function formatSaveError(err: unknown, language: string): string {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "permission-denied") {
+        return language === "en"
+            ? "Permission denied: only club admins can update these settings."
+            : "Keine Berechtigung: Nur Club-Admins können diese Einstellungen ändern.";
+    }
+    if (code === "not-found") {
+        return language === "en"
+            ? "Club document was not found in the database."
+            : "Vereinsdokument wurde in der Datenbank nicht gefunden.";
+    }
+    if (err instanceof Error && err.message) {
+        return err.message;
+    }
+    return language === "en" ? "Saving failed. Please try again." : "Speichern fehlgeschlagen. Bitte erneut versuchen.";
+}
+
+function SaveActionButton({
+    type = "button",
+    onClick,
+    saving,
+    saved,
+    dirty,
+    disabled,
+    idleLabel,
+    savingLabel = "Speichere...",
+    savedLabel = "Gespeichert!",
+    variant = "primary",
+    icon,
+    className,
+}: {
+    type?: "button" | "submit";
+    onClick?: () => void;
+    saving?: boolean;
+    saved?: boolean;
+    dirty?: boolean;
+    disabled?: boolean;
+    idleLabel: string;
+    savingLabel?: string;
+    savedLabel?: string;
+    variant?: "primary" | "subtle";
+    icon?: React.ReactNode;
+    className?: string;
+}) {
+    return (
+        <button
+            type={type}
+            onClick={onClick}
+            disabled={disabled || saving}
+            className={cn(
+                "min-h-[40px] px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-not-allowed",
+                saved
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : variant === "primary"
+                        ? "bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm"
+                        : "bg-primary/20 hover:bg-primary/30 text-primary border border-primary/30",
+                dirty && !saving && !saved && "ring-2 ring-primary/40 ring-offset-1 ring-offset-background",
+                className
+            )}
+        >
+            {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : saved ? (
+                <Check className="h-3.5 w-3.5" />
+            ) : (
+                icon ?? <Save className="h-3.5 w-3.5" />
+            )}
+            <span>{saving ? savingLabel : saved ? savedLabel : idleLabel}</span>
+            {dirty && !saving && !saved && (
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-300 ml-0.5" aria-hidden="true" />
+            )}
+        </button>
+    );
+}
+
 export function ClubAdminStudio() {
+    const { user } = useAuth();
     const { language } = useLanguage();
     const {
         clubId,
         club,
+        clubDoc,
         createNewClub,
         updateClubTheme,
         updateClubProfile,
@@ -108,20 +192,28 @@ export function ClubAdminStudio() {
     } = useClub();
 
     const [activeTab, setActiveTab] = useState<StudioTab>("design");
+    const [isAdmin, setIsAdmin] = useState<boolean>(true);
 
     // 1. Theme & Club Profile State
     const [primaryColor, setPrimaryColor] = useState(club?.theme?.primaryColor || DEFAULT_PRIMARY_HEX);
     const [accentColor, setAccentColor] = useState(club?.theme?.accentColor || DEFAULT_ACCENT_HEX);
+    const [isSavingTheme, setIsSavingTheme] = useState(false);
     const [themeSaved, setThemeSaved] = useState(false);
+    const [themeError, setThemeError] = useState<string | null>(null);
 
     const [foundingYear, setFoundingYear] = useState<string>(
         String(club?.foundingYear || new Date().getFullYear())
     );
+    const [isSavingProfile, setIsSavingProfile] = useState(false);
     const [profileSaved, setProfileSaved] = useState(false);
+    const [profileError, setProfileError] = useState<string | null>(null);
+
     const [logoBackground, setLogoBackground] = useState<"transparent" | "light" | "dark">(
         club?.logoBackground || "transparent"
     );
     const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+    const [isUpdatingLogoMeta, setIsUpdatingLogoMeta] = useState(false);
+    const [logoSaved, setLogoSaved] = useState(false);
     const [logoError, setLogoError] = useState<string | null>(null);
 
     // 2. Games State
@@ -129,49 +221,161 @@ export function ClubAdminStudio() {
         club?.enabledGames || ["kniffel", "schocken", "kegeln"]
     );
     const [defaultGame, setDefaultGame] = useState<GameDisciplineId>(club?.defaultGame || "kniffel");
+    const [isSavingGames, setIsSavingGames] = useState(false);
     const [gamesSaved, setGamesSaved] = useState(false);
+    const [gamesError, setGamesError] = useState<string | null>(null);
 
     // 2b. Hall of Fame Categories State
     const [hofCategories, setHofCategories] = useState<HallOfFameCategoryId[]>(
         club?.hallOfFameCategories || DEFAULT_HALL_OF_FAME_CATEGORIES
     );
+    const [isSavingHof, setIsSavingHof] = useState(false);
     const [hofSaved, setHofSaved] = useState(false);
+    const [hofError, setHofError] = useState<string | null>(null);
 
     // 3. Payment Self-Service State
     const [paypalHandle, setPaypalHandle] = useState(club?.paymentConfig?.paypalMeHandle || "");
     const [treasuryEmail, setTreasuryEmail] = useState(club?.paymentConfig?.treasuryEmail || "");
-    const [monthlyContrib, setMonthlyContrib] = useState(club?.paymentConfig?.monthlyContributionEur ?? 15);
+    const [monthlyContrib, setMonthlyContrib] = useState(String(club?.paymentConfig?.monthlyContributionEur ?? 15));
     const [monthlyContribDay, setMonthlyContribDay] = useState(club?.paymentConfig?.monthlyContributionDay ?? 1);
     const [autoBookContribs, setAutoBookContribs] = useState(club?.paymentConfig?.autoBookContributions ?? true);
     const [paymentSyncMode, setPaymentSyncMode] = useState<"manual_confirm" | "auto_webhook" | "imap_legacy">(
         club?.paymentConfig?.paymentSyncMode || (clubId === "club_original" ? "imap_legacy" : "manual_confirm")
     );
     const [webhookSecret, setWebhookSecret] = useState(club?.paymentConfig?.webhookSecret || "");
+    const [isSavingPayment, setIsSavingPayment] = useState(false);
     const [paymentSaved, setPaymentSaved] = useState(false);
+    const [paymentError, setPaymentError] = useState<string | null>(null);
 
     // 4. Create New Club Form State
     const [newClubName, setNewClubName] = useState("");
     const [isCreatingClub, setIsCreatingClub] = useState(false);
+    const [createClubError, setCreateClubError] = useState<string | null>(null);
 
+    useEffect(() => {
+        if (!user || !clubId) {
+            setIsAdmin(false);
+            return;
+        }
+        let cancelled = false;
+        getDoc(clubDoc("members", user.uid))
+            .then((snap) => {
+                if (!cancelled) {
+                    setIsAdmin(Boolean(snap.exists() && snap.data()?.isAdmin === true));
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setIsAdmin(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [user, clubId, clubDoc]);
+
+    // Section-scoped sync from Firestore so saving one section never wipes unsaved edits in another
     useEffect(() => {
         if (!club) return;
         setPrimaryColor(club.theme?.primaryColor || DEFAULT_PRIMARY_HEX);
         setAccentColor(club.theme?.accentColor || DEFAULT_ACCENT_HEX);
+    }, [club?.id, club?.theme?.primaryColor, club?.theme?.accentColor]);
+
+    useEffect(() => {
+        if (!club) return;
         setFoundingYear(String(club.foundingYear || new Date().getFullYear()));
+    }, [club?.id, club?.foundingYear]);
+
+    useEffect(() => {
+        if (!club) return;
         setLogoBackground(club.logoBackground || "transparent");
+    }, [club?.id, club?.logoBackground]);
+
+    useEffect(() => {
+        if (!club) return;
         setEnabledGames(club.enabledGames || ["kniffel", "schocken", "kegeln"]);
         setDefaultGame(club.defaultGame || "kniffel");
+    }, [club?.id, club?.enabledGames, club?.defaultGame]);
+
+    useEffect(() => {
+        if (!club) return;
         setHofCategories(club.hallOfFameCategories || DEFAULT_HALL_OF_FAME_CATEGORIES);
+    }, [club?.id, club?.hallOfFameCategories]);
+
+    useEffect(() => {
+        if (!club) return;
         setPaypalHandle(club.paymentConfig?.paypalMeHandle || "");
         setTreasuryEmail(club.paymentConfig?.treasuryEmail || "");
-        setMonthlyContrib(club.paymentConfig?.monthlyContributionEur ?? 15);
+        setMonthlyContrib(String(club.paymentConfig?.monthlyContributionEur ?? 15));
         setMonthlyContribDay(club.paymentConfig?.monthlyContributionDay ?? 1);
         setAutoBookContribs(club.paymentConfig?.autoBookContributions ?? true);
         setPaymentSyncMode(
             club.paymentConfig?.paymentSyncMode || (club.id === "club_original" ? "imap_legacy" : "manual_confirm")
         );
         setWebhookSecret(club.paymentConfig?.webhookSecret || "");
-    }, [club]);
+    }, [club?.id, club?.paymentConfig]);
+
+    const normalizedPaypalPreview = useMemo(
+        () => normalizePaypalMeHandle(paypalHandle),
+        [paypalHandle]
+    );
+
+    const isThemeDirty = useMemo(() => {
+        const savedP = (club?.theme?.primaryColor || DEFAULT_PRIMARY_HEX).toLowerCase();
+        const savedA = (club?.theme?.accentColor || DEFAULT_ACCENT_HEX).toLowerCase();
+        return primaryColor.trim().toLowerCase() !== savedP || accentColor.trim().toLowerCase() !== savedA;
+    }, [club?.theme?.primaryColor, club?.theme?.accentColor, primaryColor, accentColor]);
+
+    const isFoundingYearDirty = useMemo(() => {
+        return foundingYear.trim() !== String(club?.foundingYear || new Date().getFullYear());
+    }, [club?.foundingYear, foundingYear]);
+
+    const isGamesDirty = useMemo(() => {
+        const savedGames = club?.enabledGames || ["kniffel", "schocken", "kegeln"];
+        const savedDefault = club?.defaultGame || "kniffel";
+        return (
+            defaultGame !== savedDefault ||
+            enabledGames.length !== savedGames.length ||
+            enabledGames.some((g, idx) => savedGames[idx] !== g)
+        );
+    }, [club?.enabledGames, club?.defaultGame, enabledGames, defaultGame]);
+
+    const isHofDirty = useMemo(() => {
+        const savedHof = club?.hallOfFameCategories || DEFAULT_HALL_OF_FAME_CATEGORIES;
+        return (
+            hofCategories.length !== savedHof.length ||
+            hofCategories.some((c, idx) => savedHof[idx] !== c)
+        );
+    }, [club?.hallOfFameCategories, hofCategories]);
+
+    const isPaymentDirty = useMemo(() => {
+        const savedCfg = club?.paymentConfig;
+        const savedHandle = normalizePaypalMeHandle(savedCfg?.paypalMeHandle || "");
+        const savedEmail = (savedCfg?.treasuryEmail || "").trim();
+        const savedContrib = savedCfg?.monthlyContributionEur ?? 15;
+        const savedDay = savedCfg?.monthlyContributionDay ?? 1;
+        const savedAutoBook = savedCfg?.autoBookContributions ?? true;
+        const savedSync = savedCfg?.paymentSyncMode || (clubId === "club_original" ? "imap_legacy" : "manual_confirm");
+        const savedSecret = (savedCfg?.webhookSecret || "").trim();
+        const parsedContrib = Number(monthlyContrib.replace(",", "."));
+        return (
+            normalizedPaypalPreview !== savedHandle ||
+            treasuryEmail.trim() !== savedEmail ||
+            (!Number.isNaN(parsedContrib) && parsedContrib !== savedContrib) ||
+            monthlyContribDay !== savedDay ||
+            autoBookContribs !== savedAutoBook ||
+            paymentSyncMode !== savedSync ||
+            webhookSecret.trim() !== savedSecret
+        );
+    }, [
+        club?.paymentConfig,
+        clubId,
+        normalizedPaypalPreview,
+        treasuryEmail,
+        monthlyContrib,
+        monthlyContribDay,
+        autoBookContribs,
+        paymentSyncMode,
+        webhookSecret,
+    ]);
 
     const previewTokens = useMemo(
         () => generateClubThemeTokens(primaryColor, accentColor),
@@ -181,6 +385,7 @@ export function ClubAdminStudio() {
     const applyLivePreview = (pHex: string, aHex: string) => {
         setPrimaryColor(pHex);
         setAccentColor(aHex);
+        setThemeError(null);
         if (typeof document !== "undefined") {
             const { cssVariables } = generateClubThemeTokens(pHex, aHex);
             for (const [k, v] of Object.entries(cssVariables)) {
@@ -189,23 +394,49 @@ export function ClubAdminStudio() {
         }
     };
 
-    const handleSaveTheme = async () => {
-        triggerHaptic("success");
-        await updateClubTheme({ primaryColor, accentColor });
-        setThemeSaved(true);
-        setTimeout(() => setThemeSaved(false), 2500);
+    const handleSaveTheme = async (e?: React.FormEvent) => {
+        e?.preventDefault();
+        const hexRegex = /^#[0-9a-fA-F]{6}$/;
+        if (!hexRegex.test(primaryColor.trim()) || !hexRegex.test(accentColor.trim())) {
+            setThemeError("Bitte gültige 6-stellige Hex-Farbcodes eingeben (z. B. #854d59).");
+            return;
+        }
+        setThemeError(null);
+        setIsSavingTheme(true);
+        try {
+            await updateClubTheme({ primaryColor: primaryColor.trim(), accentColor: accentColor.trim() });
+            triggerHaptic("success");
+            setThemeSaved(true);
+            setTimeout(() => setThemeSaved(false), 2500);
+        } catch (err) {
+            console.error("Failed to save theme:", err);
+            setThemeError(formatSaveError(err, language));
+        } finally {
+            setIsSavingTheme(false);
+        }
     };
 
-    const handleSaveFoundingYear = async () => {
+    const handleSaveFoundingYear = async (e?: React.FormEvent) => {
+        e?.preventDefault();
         const parsed = parseInt(foundingYear, 10);
         const maxY = new Date().getFullYear() + 1;
         if (!Number.isInteger(parsed) || parsed < 1900 || parsed > maxY) {
+            setProfileError(`Bitte ein gültiges Gründungsjahr zwischen 1900 und ${maxY} eingeben.`);
             return;
         }
-        triggerHaptic("success");
-        await updateClubProfile({ foundingYear: parsed });
-        setProfileSaved(true);
-        setTimeout(() => setProfileSaved(false), 2500);
+        setProfileError(null);
+        setIsSavingProfile(true);
+        try {
+            await updateClubProfile({ foundingYear: parsed });
+            triggerHaptic("success");
+            setProfileSaved(true);
+            setTimeout(() => setProfileSaved(false), 2500);
+        } catch (err) {
+            console.error("Failed to save founding year:", err);
+            setProfileError(formatSaveError(err, language));
+        } finally {
+            setIsSavingProfile(false);
+        }
     };
 
     const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -242,31 +473,58 @@ export function ClubAdminStudio() {
                 deleteCloudinaryImage({ publicId: previousPublicId }).catch(() => {});
             }
             triggerHaptic("success");
+            setLogoSaved(true);
+            setTimeout(() => setLogoSaved(false), 2500);
         } catch (err: unknown) {
             console.error("Error uploading club logo:", err);
-            setLogoError(err instanceof Error ? err.message : "Logo-Upload fehlgeschlagen.");
+            setLogoError(formatSaveError(err, language));
         } finally {
             setIsUploadingLogo(false);
         }
     };
 
     const handleChangeLogoBackground = async (bg: "transparent" | "light" | "dark") => {
+        const prevBg = logoBackground;
         setLogoBackground(bg);
+        setLogoError(null);
+        setIsUpdatingLogoMeta(true);
         triggerHaptic("tap");
-        await updateClubProfile({ logoBackground: bg });
+        try {
+            await updateClubProfile({ logoBackground: bg });
+            setLogoSaved(true);
+            setTimeout(() => setLogoSaved(false), 2000);
+        } catch (err) {
+            console.error("Failed to update logo background:", err);
+            setLogoBackground(prevBg);
+            setLogoError(formatSaveError(err, language));
+        } finally {
+            setIsUpdatingLogoMeta(false);
+        }
     };
 
     const handleRemoveLogo = async () => {
         const previousPublicId = club?.logoPublicId;
-        await updateClubProfile({ logoUrl: "", logoPublicId: "" });
-        if (previousPublicId) {
-            deleteCloudinaryImage({ publicId: previousPublicId }).catch(() => {});
+        setLogoError(null);
+        setIsUpdatingLogoMeta(true);
+        try {
+            await updateClubProfile({ logoUrl: "", logoPublicId: "" });
+            if (previousPublicId) {
+                deleteCloudinaryImage({ publicId: previousPublicId }).catch(() => {});
+            }
+            triggerHaptic("tap");
+            setLogoSaved(true);
+            setTimeout(() => setLogoSaved(false), 2000);
+        } catch (err) {
+            console.error("Failed to remove logo:", err);
+            setLogoError(formatSaveError(err, language));
+        } finally {
+            setIsUpdatingLogoMeta(false);
         }
-        triggerHaptic("tap");
     };
 
     const toggleGame = (id: GameDisciplineId) => {
         triggerHaptic("tap");
+        setGamesError(null);
         setEnabledGames((prev) => {
             if (prev.includes(id)) {
                 if (prev.length === 1) return prev;
@@ -279,14 +537,24 @@ export function ClubAdminStudio() {
     };
 
     const handleSaveGames = async () => {
-        triggerHaptic("success");
-        await updateClubGames(enabledGames, defaultGame);
-        setGamesSaved(true);
-        setTimeout(() => setGamesSaved(false), 2500);
+        setGamesError(null);
+        setIsSavingGames(true);
+        try {
+            await updateClubGames(enabledGames, defaultGame);
+            triggerHaptic("success");
+            setGamesSaved(true);
+            setTimeout(() => setGamesSaved(false), 2500);
+        } catch (err) {
+            console.error("Failed to save games:", err);
+            setGamesError(formatSaveError(err, language));
+        } finally {
+            setIsSavingGames(false);
+        }
     };
 
     const toggleHofCategory = (catId: HallOfFameCategoryId) => {
         triggerHaptic("tap");
+        setHofError(null);
         setHofCategories((prev) => {
             if (prev.includes(catId)) {
                 if (prev.length === 1) return prev;
@@ -297,29 +565,65 @@ export function ClubAdminStudio() {
     };
 
     const handleSaveHofCategories = async () => {
-        triggerHaptic("success");
-        await updateClubHallOfFameCategories(hofCategories);
-        setHofSaved(true);
-        setTimeout(() => setHofSaved(false), 2500);
+        setHofError(null);
+        setIsSavingHof(true);
+        try {
+            await updateClubHallOfFameCategories(hofCategories);
+            triggerHaptic("success");
+            setHofSaved(true);
+            setTimeout(() => setHofSaved(false), 2500);
+        } catch (err) {
+            console.error("Failed to save Hall of Fame categories:", err);
+            setHofError(formatSaveError(err, language));
+        } finally {
+            setIsSavingHof(false);
+        }
     };
 
-    const handleSavePayment = async () => {
-        triggerHaptic("success");
-        await updateClubPaymentConfig({
-            paypalMeHandle: paypalHandle.trim(),
-            treasuryEmail: treasuryEmail.trim(),
-            monthlyContributionEur: Number(monthlyContrib) || 15,
-            monthlyContributionDay: monthlyContribDay,
-            autoBookContributions: autoBookContribs,
-            paymentSyncMode,
-            webhookSecret: webhookSecret.trim() || undefined,
-        });
-        setPaymentSaved(true);
-        setTimeout(() => setPaymentSaved(false), 2500);
+    const handleSavePayment = async (e?: React.FormEvent) => {
+        e?.preventDefault();
+        const parsedContrib = Number(monthlyContrib.replace(",", "."));
+        if (Number.isNaN(parsedContrib) || parsedContrib < 0) {
+            setPaymentError("Bitte einen gültigen Monatsbeitrag (ab 0 €) eingeben.");
+            return;
+        }
+        setPaymentError(null);
+        setIsSavingPayment(true);
+        try {
+            const cleanHandle = normalizePaypalMeHandle(paypalHandle);
+            const cleanEmail = treasuryEmail.trim();
+            const cleanSecret = webhookSecret.trim();
+
+            await updateClubPaymentConfig({
+                paypalMeHandle: cleanHandle,
+                treasuryEmail: cleanEmail,
+                monthlyContributionEur: Math.round(parsedContrib * 100) / 100,
+                monthlyContributionDay: monthlyContribDay,
+                autoBookContributions: autoBookContribs,
+                paymentSyncMode,
+                webhookSecret: cleanSecret,
+            });
+            setPaypalHandle(cleanHandle);
+            setTreasuryEmail(cleanEmail);
+            setWebhookSecret(cleanSecret);
+            triggerHaptic("success");
+            setPaymentSaved(true);
+            setTimeout(() => setPaymentSaved(false), 2500);
+        } catch (err) {
+            console.error("Failed to save payment config:", err);
+            setPaymentError(formatSaveError(err, language));
+        } finally {
+            setIsSavingPayment(false);
+        }
     };
 
-    const handleCreateClub = async () => {
-        if (!newClubName.trim()) return;
+    const handleCreateClub = async (e?: React.FormEvent) => {
+        e?.preventDefault();
+        if (!newClubName.trim() || newClubName.trim().length < 2) {
+            setCreateClubError("Bitte gib einen gültigen Vereinsnamen (min. 2 Zeichen) ein.");
+            return;
+        }
+        setCreateClubError(null);
         setIsCreatingClub(true);
         try {
             const slug = newClubName.toLowerCase().replace(/[^a-z0-9]/g, "-");
@@ -329,11 +633,14 @@ export function ClubAdminStudio() {
                 primaryColor,
                 accentColor,
                 enabledGames,
-                paypalMeHandle: paypalHandle,
-                treasuryEmail,
+                paypalMeHandle: normalizePaypalMeHandle(paypalHandle),
+                treasuryEmail: treasuryEmail.trim(),
             });
             setNewClubName("");
             triggerHaptic("success");
+        } catch (err) {
+            console.error("Failed to create club:", err);
+            setCreateClubError(formatSaveError(err, language));
         } finally {
             setIsCreatingClub(false);
         }
@@ -369,6 +676,16 @@ export function ClubAdminStudio() {
                 ))}
             </div>
 
+            {/* Admin Notice if non-admin */}
+            {!isAdmin && activeTab !== "invites" && (
+                <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                    <span>
+                        Du hast in diesem Verein keine Admin-Rechte. Änderungen an den Club-Einstellungen können nur von Admins gespeichert werden.
+                    </span>
+                </div>
+            )}
+
             {/* 1. Design */}
             {activeTab === "design" && (
                 <div className="space-y-6">
@@ -376,7 +693,7 @@ export function ClubAdminStudio() {
                 <div className="rounded-2xl border border-white/10 bg-card/60 p-4 sm:p-6 space-y-5">
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         {/* Gründungsjahr */}
-                        <div className="space-y-3">
+                        <form onSubmit={handleSaveFoundingYear} className="space-y-3">
                             <div>
                                 <h3 className="text-base font-bold flex items-center gap-2">
                                     <Calendar className="h-4 w-4 text-primary shrink-0" />
@@ -392,30 +709,47 @@ export function ClubAdminStudio() {
                                     min={1900}
                                     max={new Date().getFullYear() + 1}
                                     value={foundingYear}
-                                    onChange={(e) => setFoundingYear(e.target.value)}
-                                    className="w-32 h-10 rounded-xl border border-white/10 bg-black/25 px-3 text-sm font-bold"
+                                    onChange={(e) => {
+                                        setFoundingYear(e.target.value);
+                                        setProfileError(null);
+                                    }}
+                                    className="w-36 h-10 rounded-xl border border-white/10 bg-black/25 px-3 text-sm font-bold"
                                 />
-                                <button
-                                    type="button"
-                                    onClick={handleSaveFoundingYear}
-                                    className="h-10 px-4 rounded-xl bg-primary text-primary-foreground font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                                >
-                                    {profileSaved ? <Check className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
-                                    {profileSaved ? "Gespeichert!" : "Übernehmen"}
-                                </button>
+                                <SaveActionButton
+                                    type="submit"
+                                    saving={isSavingProfile}
+                                    saved={profileSaved}
+                                    dirty={isFoundingYearDirty}
+                                    idleLabel="Übernehmen"
+                                    icon={<Sparkles className="h-3.5 w-3.5" />}
+                                />
                             </div>
-                        </div>
+                            {profileError && (
+                                <p className="text-xs text-red-400 flex items-center gap-1.5" role="alert">
+                                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                    <span>{profileError}</span>
+                                </p>
+                            )}
+                        </form>
 
                         {/* Vereinslogo */}
                         <div className="space-y-3">
-                            <div>
-                                <h3 className="text-base font-bold flex items-center gap-2">
-                                    <ImageIcon className="h-4 w-4 text-primary shrink-0" />
-                                    Vereinslogo
-                                </h3>
-                                <p className="text-xs text-muted-foreground mt-0.5">
-                                    PNG, JPG, WebP oder SVG — Hoch-, Quer- und Rundformate werden automatisch sauber eingepasst.
-                                </p>
+                            <div className="flex items-start justify-between gap-2">
+                                <div>
+                                    <h3 className="text-base font-bold flex items-center gap-2">
+                                        <ImageIcon className="h-4 w-4 text-primary shrink-0" />
+                                        Vereinslogo
+                                    </h3>
+                                    <p className="text-xs text-muted-foreground mt-0.5">
+                                        PNG, JPG, WebP oder SVG — Hoch-, Quer- und Rundformate werden automatisch sauber eingepasst.
+                                    </p>
+                                </div>
+                                {logoSaved && (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold shrink-0">
+                                        <Check className="h-3 w-3" />
+                                        Gespeichert
+                                    </span>
+                                )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-4">
@@ -436,7 +770,7 @@ export function ClubAdminStudio() {
                                                 type="file"
                                                 accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
                                                 onChange={handleLogoUpload}
-                                                disabled={isUploadingLogo}
+                                                disabled={isUploadingLogo || isUpdatingLogoMeta}
                                                 className="hidden"
                                             />
                                         </label>
@@ -445,7 +779,8 @@ export function ClubAdminStudio() {
                                             <button
                                                 type="button"
                                                 onClick={handleRemoveLogo}
-                                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 text-xs font-bold cursor-pointer transition-colors"
+                                                disabled={isUpdatingLogoMeta || isUploadingLogo}
+                                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 text-xs font-bold cursor-pointer transition-colors disabled:opacity-50"
                                             >
                                                 <Trash2 className="h-3.5 w-3.5" />
                                                 Entfernen
@@ -464,9 +799,10 @@ export function ClubAdminStudio() {
                                             <button
                                                 key={opt.id}
                                                 type="button"
+                                                disabled={isUpdatingLogoMeta}
                                                 onClick={() => handleChangeLogoBackground(opt.id)}
                                                 className={cn(
-                                                    "px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer",
+                                                    "px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-60",
                                                     logoBackground === opt.id
                                                         ? "bg-primary/20 border-primary/40 text-primary"
                                                         : "bg-white/5 border-white/10 text-muted-foreground hover:text-foreground"
@@ -478,7 +814,10 @@ export function ClubAdminStudio() {
                                     </div>
 
                                     {logoError && (
-                                        <p className="text-xs text-red-400">{logoError}</p>
+                                        <p className="text-xs text-red-400 flex items-center gap-1.5" role="alert">
+                                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                            <span>{logoError}</span>
+                                        </p>
                                     )}
                                 </div>
                             </div>
@@ -486,7 +825,7 @@ export function ClubAdminStudio() {
                     </div>
                 </div>
 
-                <div className="rounded-2xl border border-white/10 bg-card/60 p-4 sm:p-6 space-y-5">
+                <form onSubmit={handleSaveTheme} className="rounded-2xl border border-white/10 bg-card/60 p-4 sm:p-6 space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="min-w-0">
                             <h3 className="text-lg font-bold flex items-center gap-2">
@@ -497,14 +836,14 @@ export function ClubAdminStudio() {
                                 Haupt- und Akzentfarbe wählen — alle Kontraste und Flächen passen sich automatisch an.
                             </p>
                         </div>
-                        <button
-                            type="button"
-                            onClick={handleSaveTheme}
-                            className="px-4 py-2 rounded-xl bg-primary text-primary-foreground font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-                        >
-                            {themeSaved ? <Check className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
-                            {themeSaved ? "Gespeichert!" : "Design speichern"}
-                        </button>
+                        <SaveActionButton
+                            type="submit"
+                            saving={isSavingTheme}
+                            saved={themeSaved}
+                            dirty={isThemeDirty}
+                            idleLabel="Design speichern"
+                            icon={<Sparkles className="h-3.5 w-3.5" />}
+                        />
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">
@@ -529,7 +868,7 @@ export function ClubAdminStudio() {
                                 <div className="flex items-center gap-2">
                                     <input
                                         type="color"
-                                        value={primaryColor}
+                                        value={/^#[0-9a-fA-F]{6}$/.test(primaryColor) ? primaryColor : DEFAULT_PRIMARY_HEX}
                                         onChange={(e) => applyLivePreview(e.target.value, accentColor)}
                                         className="w-9 h-8 rounded cursor-pointer p-0 border-0 bg-transparent"
                                     />
@@ -554,7 +893,7 @@ export function ClubAdminStudio() {
                                 <div className="flex items-center gap-2">
                                     <input
                                         type="color"
-                                        value={accentColor}
+                                        value={/^#[0-9a-fA-F]{6}$/.test(accentColor) ? accentColor : DEFAULT_ACCENT_HEX}
                                         onChange={(e) => applyLivePreview(primaryColor, e.target.value)}
                                         className="w-9 h-8 rounded cursor-pointer p-0 border-0 bg-transparent"
                                     />
@@ -573,7 +912,30 @@ export function ClubAdminStudio() {
                             </div>
                         </div>
                     </div>
-                </div>
+
+                    {themeError && (
+                        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2" role="alert">
+                            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                            <span>{themeError}</span>
+                        </div>
+                    )}
+
+                    <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-[11px] text-muted-foreground">
+                            {isThemeDirty
+                                ? "Ungespeicherte Farbänderungen — rechts bestätigen."
+                                : "Aktuelle Farbwelt ist synchronisiert."}
+                        </span>
+                        <SaveActionButton
+                            type="submit"
+                            saving={isSavingTheme}
+                            saved={themeSaved}
+                            dirty={isThemeDirty}
+                            idleLabel="Design übernehmen"
+                            icon={<Sparkles className="h-3.5 w-3.5" />}
+                        />
+                    </div>
+                </form>
                 </div>
             )}
 
@@ -585,14 +947,13 @@ export function ClubAdminStudio() {
                             <Gamepad2 className="h-4 w-4 text-primary shrink-0" />
                             Aktive Spiel-Disziplinen
                         </div>
-                        <button
-                            type="button"
+                        <SaveActionButton
                             onClick={handleSaveGames}
-                            className="px-4 py-2 rounded-xl bg-primary text-primary-foreground font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                            {gamesSaved ? <Check className="h-3.5 w-3.5" /> : null}
-                            {gamesSaved ? "Gespeichert!" : "Disziplinen speichern"}
-                        </button>
+                            saving={isSavingGames}
+                            saved={gamesSaved}
+                            dirty={isGamesDirty}
+                            idleLabel="Disziplinen speichern"
+                        />
                     </div>
 
                     <div className="space-y-2.5">
@@ -644,6 +1005,28 @@ export function ClubAdminStudio() {
                         })}
                     </div>
 
+                    {gamesError && (
+                        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2" role="alert">
+                            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                            <span>{gamesError}</span>
+                        </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <span className="text-[11px] text-muted-foreground">
+                            {isGamesDirty
+                                ? "Ungespeicherte Spiel-Änderungen — rechts übernehmen."
+                                : "Disziplinen sind mit dem Verein abgeglichen."}
+                        </span>
+                        <SaveActionButton
+                            onClick={handleSaveGames}
+                            saving={isSavingGames}
+                            saved={gamesSaved}
+                            dirty={isGamesDirty}
+                            idleLabel="Disziplinen übernehmen"
+                        />
+                    </div>
+
                     {/* Hall of Fame Kategorien */}
                     <div className="pt-4 mt-2 border-t border-white/10 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -656,14 +1039,14 @@ export function ClubAdminStudio() {
                                     Wähle, welche Ranglisten in der Hall of Fame eures Vereins angezeigt werden.
                                 </p>
                             </div>
-                            <button
-                                type="button"
+                            <SaveActionButton
                                 onClick={handleSaveHofCategories}
-                                className="px-3.5 py-2 rounded-xl bg-primary/20 hover:bg-primary/30 text-primary font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                            >
-                                {hofSaved ? <Check className="h-3.5 w-3.5" /> : null}
-                                {hofSaved ? "Gespeichert!" : "Kategorien speichern"}
-                            </button>
+                                saving={isSavingHof}
+                                saved={hofSaved}
+                                dirty={isHofDirty}
+                                variant="subtle"
+                                idleLabel="Kategorien speichern"
+                            />
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -702,145 +1085,243 @@ export function ClubAdminStudio() {
                                 );
                             })}
                         </div>
+
+                        {hofError && (
+                            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2" role="alert">
+                                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                                <span>{hofError}</span>
+                            </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                            <span className="text-[11px] text-muted-foreground">
+                                {isHofDirty
+                                    ? "Ungespeicherte Kategorie-Auswahl — rechts übernehmen."
+                                    : "Hall-of-Fame-Kategorien sind aktuell."}
+                            </span>
+                            <SaveActionButton
+                                onClick={handleSaveHofCategories}
+                                saving={isSavingHof}
+                                saved={hofSaved}
+                                dirty={isHofDirty}
+                                idleLabel="Kategorien übernehmen"
+                            />
+                        </div>
                     </div>
                 </div>
             )}
 
             {/* 3. Kasse & Multi-Tenant Club-Neuanlage */}
             {activeTab === "cash" && (
-                <div className="rounded-2xl border border-white/10 bg-card/60 p-4 sm:p-6 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 text-base sm:text-lg font-bold">
-                            <Wallet className="h-4 w-4 text-primary shrink-0" />
-                            Kassen- &amp; PayPal-Setup
+                <div className="rounded-2xl border border-white/10 bg-card/60 p-4 sm:p-6 space-y-5">
+                    <form onSubmit={handleSavePayment} className="space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <div className="flex items-center gap-2 text-base sm:text-lg font-bold">
+                                    <Wallet className="h-4 w-4 text-primary shrink-0" />
+                                    Kassen- &amp; PayPal-Setup
+                                </div>
+                                <p className="text-xs text-muted-foreground mt-0.5">
+                                    Änderungen werden beim Klick auf „Übernehmen“ bzw. „Finanz-Setup speichern“ direkt mit dem Verein abgeglichen.
+                                </p>
+                            </div>
+                            <SaveActionButton
+                                type="submit"
+                                saving={isSavingPayment}
+                                saved={paymentSaved}
+                                dirty={isPaymentDirty}
+                                idleLabel="Finanz-Setup speichern"
+                            />
                         </div>
-                        <button
-                            type="button"
-                            onClick={handleSavePayment}
-                            className="px-4 py-2 rounded-xl bg-primary text-primary-foreground font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                            {paymentSaved ? <Check className="h-3.5 w-3.5" /> : null}
-                            {paymentSaved ? "Gespeichert!" : "Finanz-Setup speichern"}
-                        </button>
-                    </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                        {/* PayPal.me Handle mit direktem Submit-Button rechts */}
+                        <div className="rounded-xl border border-white/10 bg-black/20 p-3.5 space-y-2">
+                            <label htmlFor="club-paypal-handle" className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">
                                 PayPal.me Handle
                             </label>
-                            <input
-                                type="text"
-                                placeholder="z.B. stammtischkasse"
-                                value={paypalHandle}
-                                onChange={(e) => setPaypalHandle(e.target.value)}
-                                className="w-full mt-1 text-xs"
-                            />
-                        </div>
-                        <div>
-                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                                Kassen-E-Mail
-                            </label>
-                            <input
-                                type="email"
-                                placeholder="kasse@verein.de"
-                                value={treasuryEmail}
-                                onChange={(e) => setTreasuryEmail(e.target.value)}
-                                className="w-full mt-1 text-xs"
-                            />
-                        </div>
-                        <div>
-                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                                Monatsbeitrag (€)
-                            </label>
-                            <input
-                                type="number"
-                                min={0}
-                                step="0.5"
-                                value={monthlyContrib}
-                                onChange={(e) => setMonthlyContrib(Number(e.target.value))}
-                                className="w-full mt-1 text-xs"
-                            />
-                        </div>
-                        <div>
-                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                                Buchungstag (Terminierung)
-                            </label>
-                            <select
-                                value={monthlyContribDay}
-                                onChange={(e) => setMonthlyContribDay(Number(e.target.value))}
-                                className="w-full mt-1 text-xs"
-                            >
-                                <option value={1}>1. des Monats (Standard)</option>
-                                <option value={15}>15. des Monats</option>
-                                <option value={0}>Monatsletzter</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                                Zahlungs-Abgleich Modus
-                            </label>
-                            <select
-                                value={paymentSyncMode}
-                                onChange={(e) =>
-                                    setPaymentSyncMode(e.target.value as "manual_confirm" | "auto_webhook" | "imap_legacy")
-                                }
-                                className="w-full mt-1 text-xs"
-                            >
-                                <option value="manual_confirm">1-Klick-Bestätigung (Standard)</option>
-                                <option value="auto_webhook">Automatischer Sync (Webhook)</option>
-                                {clubId === "club_original" && (
-                                    <option value="imap_legacy">Stammtisch iCloud-IMAP (Bestand)</option>
-                                )}
-                            </select>
-                        </div>
-                        <label className="flex items-center justify-between rounded-xl border border-white/10 bg-black/20 px-3 py-2.5 cursor-pointer self-end">
-                            <div>
-                                <div className="text-xs font-bold">Automatisch buchen</div>
-                                <div className="text-[10px] text-muted-foreground">Zum Stichtag ins Ledger</div>
-                            </div>
-                            <input
-                                type="checkbox"
-                                checked={autoBookContribs}
-                                onChange={(e) => setAutoBookContribs(e.target.checked)}
-                                className="h-4 w-4 accent-primary cursor-pointer"
-                            />
-                        </label>
-                    </div>
-
-                    {paymentSyncMode === "auto_webhook" && (
-                        <div className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
-                            <div className="flex flex-wrap gap-2">
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                                 <input
+                                    id="club-paypal-handle"
                                     type="text"
-                                    readOnly
-                                    placeholder="Webhook Secret..."
-                                    value={webhookSecret}
-                                    className="flex-1 min-w-0 text-xs font-mono"
+                                    placeholder="z.B. TheKiniffler (ohne @)"
+                                    value={paypalHandle}
+                                    onChange={(e) => {
+                                        setPaypalHandle(e.target.value);
+                                        setPaymentError(null);
+                                    }}
+                                    className="flex-1 min-w-0 text-xs"
                                 />
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        setWebhookSecret(
-                                            `kp_wh_${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`
-                                        )
-                                    }
-                                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold shrink-0 cursor-pointer"
-                                >
-                                    Secret erzeugen
-                                </button>
+                                <SaveActionButton
+                                    type="submit"
+                                    saving={isSavingPayment}
+                                    saved={paymentSaved}
+                                    dirty={isPaymentDirty}
+                                    idleLabel="Übernehmen"
+                                    icon={<Sparkles className="h-3.5 w-3.5" />}
+                                />
                             </div>
-                            <div className="text-[11px] text-muted-foreground break-all">
-                                URL: <code>{`https://us-central1-webapp-stammtisch.cloudfunctions.net/inboundPaymentWebhook?clubId=${clubId}&secret=${webhookSecret || "DEIN_SECRET"}`}</code>
+                            {normalizedPaypalPreview ? (
+                                <div className="text-[11px] text-emerald-300/90 flex flex-wrap items-center gap-1.5">
+                                    <span>Aktiver Zahlungs-Link:</span>
+                                    <a
+                                        href={`https://www.paypal.com/paypalme/${encodeURIComponent(normalizedPaypalPreview)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="font-mono underline hover:text-emerald-200 inline-flex items-center gap-1"
+                                    >
+                                        {`https://www.paypal.com/paypalme/${normalizedPaypalPreview}`}
+                                        <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                </div>
+                            ) : (
+                                <p className="text-[11px] text-amber-300/80">
+                                    Kein Handle hinterlegt — QR-Code und PayPal-Link öffnen ohne Vorausfüllung von Empfänger &amp; Betrag.
+                                </p>
+                            )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label htmlFor="club-treasury-email" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                    Kassen-E-Mail
+                                </label>
+                                <input
+                                    id="club-treasury-email"
+                                    type="email"
+                                    placeholder="kasse@verein.de"
+                                    value={treasuryEmail}
+                                    onChange={(e) => {
+                                        setTreasuryEmail(e.target.value);
+                                        setPaymentError(null);
+                                    }}
+                                    className="w-full mt-1 text-xs"
+                                />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <div>
+                                    <label htmlFor="club-monthly-contrib" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                        Monatsbeitrag (€)
+                                    </label>
+                                    <input
+                                        id="club-monthly-contrib"
+                                        type="number"
+                                        min={0}
+                                        step="0.5"
+                                        value={monthlyContrib}
+                                        onChange={(e) => {
+                                            setMonthlyContrib(e.target.value);
+                                            setPaymentError(null);
+                                        }}
+                                        className="w-full mt-1 text-xs"
+                                    />
+                                </div>
+                                <div>
+                                    <label htmlFor="club-contrib-day" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                        Buchungstag
+                                    </label>
+                                    <select
+                                        id="club-contrib-day"
+                                        value={monthlyContribDay}
+                                        onChange={(e) => setMonthlyContribDay(Number(e.target.value))}
+                                        className="w-full mt-1 text-xs"
+                                    >
+                                        <option value={1}>1. des Monats</option>
+                                        <option value={15}>15. des Monats</option>
+                                        <option value={0}>Monatsletzter</option>
+                                    </select>
+                                </div>
                             </div>
                         </div>
-                    )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label htmlFor="club-sync-mode" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                    Zahlungs-Abgleich Modus
+                                </label>
+                                <select
+                                    id="club-sync-mode"
+                                    value={paymentSyncMode}
+                                    onChange={(e) =>
+                                        setPaymentSyncMode(e.target.value as "manual_confirm" | "auto_webhook" | "imap_legacy")
+                                    }
+                                    className="w-full mt-1 text-xs"
+                                >
+                                    <option value="manual_confirm">1-Klick-Bestätigung (Standard)</option>
+                                    <option value="auto_webhook">Automatischer Sync (Webhook)</option>
+                                    {clubId === "club_original" && (
+                                        <option value="imap_legacy">Stammtisch iCloud-IMAP (Bestand)</option>
+                                    )}
+                                </select>
+                            </div>
+                            <label className="flex items-center justify-between rounded-xl border border-white/10 bg-black/20 px-3 py-2.5 cursor-pointer self-end">
+                                <div>
+                                    <div className="text-xs font-bold">Automatisch buchen</div>
+                                    <div className="text-[10px] text-muted-foreground">Zum Stichtag ins Ledger</div>
+                                </div>
+                                <input
+                                    type="checkbox"
+                                    checked={autoBookContribs}
+                                    onChange={(e) => setAutoBookContribs(e.target.checked)}
+                                    className="h-4 w-4 accent-primary cursor-pointer"
+                                />
+                            </label>
+                        </div>
+
+                        {paymentSyncMode === "auto_webhook" && (
+                            <div className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
+                                <div className="flex flex-wrap gap-2">
+                                    <input
+                                        type="text"
+                                        readOnly
+                                        placeholder="Webhook Secret..."
+                                        value={webhookSecret}
+                                        className="flex-1 min-w-0 text-xs font-mono"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setWebhookSecret(
+                                                `kp_wh_${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`
+                                            )
+                                        }
+                                        className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold shrink-0 cursor-pointer"
+                                    >
+                                        Secret erzeugen
+                                    </button>
+                                </div>
+                                <div className="text-[11px] text-muted-foreground break-all">
+                                    URL: <code>{`https://us-central1-webapp-stammtisch.cloudfunctions.net/inboundPaymentWebhook?clubId=${clubId}&secret=${webhookSecret || "DEIN_SECRET"}`}</code>
+                                </div>
+                            </div>
+                        )}
+
+                        {paymentError && (
+                            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2" role="alert">
+                                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                                <span>{paymentError}</span>
+                            </div>
+                        )}
+
+                        <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                            <span className="text-[11px] text-muted-foreground">
+                                {isPaymentDirty
+                                    ? "Ungespeicherte Änderungen — rechts klicken zum Übermitteln."
+                                    : paymentSaved
+                                        ? "Alle Finanz-Daten wurden erfolgreich aktualisiert."
+                                        : "Alle Finanz-Daten sind mit der Datenbank synchronisiert."}
+                            </span>
+                            <SaveActionButton
+                                type="submit"
+                                saving={isSavingPayment}
+                                saved={paymentSaved}
+                                dirty={isPaymentDirty}
+                                idleLabel="Finanz-Setup speichern"
+                            />
+                        </div>
+                    </form>
 
                     {/* Neuen Verein gründen */}
-                    <div className="pt-3 border-t border-white/10 space-y-2.5">
+                    <form onSubmit={handleCreateClub} className="pt-4 border-t border-white/10 space-y-2.5">
                         <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                             <Building2 className="h-3.5 w-3.5 text-primary" />
                             Aktiver Verein: <strong className="text-foreground">{club?.name}</strong>
@@ -850,20 +1331,28 @@ export function ClubAdminStudio() {
                                 type="text"
                                 placeholder="Neuen Verein / Club gründen (Name)..."
                                 value={newClubName}
-                                onChange={(e) => setNewClubName(e.target.value)}
+                                onChange={(e) => {
+                                    setNewClubName(e.target.value);
+                                    setCreateClubError(null);
+                                }}
                                 className="flex-1 text-xs py-2"
                             />
                             <button
-                                type="button"
-                                onClick={handleCreateClub}
+                                type="submit"
                                 disabled={isCreatingClub || !newClubName.trim()}
-                                className="px-4 py-2 rounded-xl bg-secondary hover:bg-white/15 border border-white/10 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shrink-0"
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-secondary hover:bg-white/15 border border-white/10 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shrink-0"
                             >
-                                <Plus className="h-3.5 w-3.5" />
+                                {isCreatingClub ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                                 {isCreatingClub ? "Erstelle..." : "Neuen Club anlegen"}
                             </button>
                         </div>
-                    </div>
+                        {createClubError && (
+                            <p className="text-xs text-red-400 flex items-center gap-1.5" role="alert">
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                <span>{createClubError}</span>
+                            </p>
+                        )}
+                    </form>
                 </div>
             )}
 

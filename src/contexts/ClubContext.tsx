@@ -18,6 +18,7 @@ import { db, functions } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 import { DEFAULT_CLUB_ID, getClubCollection, getClubDoc } from "@/lib/clubPaths";
 import { DEFAULT_CLUB_RULESET, DEFAULT_HALL_OF_FAME_CATEGORIES, DEFAULT_PRIMARY_HEX, DEFAULT_ACCENT_HEX } from "@/lib/defaultRuleset";
+import { normalizePaypalMeHandle } from "@/lib/paymentUtils";
 import type {
     ClubTenant,
     ClubThemeConfig,
@@ -222,7 +223,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
                         ? DEFAULT_ACCENT_HEX
                         : rawAccent;
 
-                    setClub({
+                    const resolvedClub: ClubTenant = {
                         ...DEFAULT_CLUB_FALLBACK,
                         ...data,
                         id: snap.id,
@@ -249,7 +250,16 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
                         hallOfFameCategories: Array.isArray(data.hallOfFameCategories)
                             ? data.hallOfFameCategories
                             : DEFAULT_HALL_OF_FAME_CATEGORIES
-                    } as ClubTenant);
+                    } as ClubTenant;
+
+                    setClub(resolvedClub);
+                    setAvailableClubs((prev) => {
+                        const idx = prev.findIndex((c) => c.id === resolvedClub.id);
+                        if (idx === -1) return [...prev, resolvedClub];
+                        const next = [...prev];
+                        next[idx] = resolvedClub;
+                        return next;
+                    });
                 } else if (clubId === DEFAULT_CLUB_ID) {
                     setClub(DEFAULT_CLUB_FALLBACK);
                 }
@@ -260,7 +270,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         );
 
         return () => unsubscribe();
-    }, [clubId]);
+    }, [user, clubId]);
 
     const switchClub = useCallback(async (targetClubIdOrSlug: string) => {
         const matched = availableClubs.find(
@@ -341,14 +351,17 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     }, [user, confirmMembership, refreshMembership]);
 
     const updateClubTheme = useCallback(async (theme: ClubThemeConfig) => {
-        if (!clubId) return;
+        if (!clubId) throw new Error("Kein aktiver Verein ausgewählt.");
+        const cleanTheme = Object.fromEntries(
+            Object.entries(theme).filter(([, value]) => value !== undefined)
+        ) as unknown as ClubThemeConfig;
         await updateDoc(doc(db, "clubs", clubId), {
-            theme
+            theme: cleanTheme
         });
     }, [clubId]);
 
     const updateClubProfile = useCallback(async (profile: UpdateClubProfileParams) => {
-        if (!clubId) return;
+        if (!clubId) throw new Error("Kein aktiver Verein ausgewählt.");
         const payload: Record<string, any> = {};
         if (profile.foundingYear !== undefined) payload.foundingYear = profile.foundingYear;
         if (profile.logoUrl !== undefined) payload.logoUrl = profile.logoUrl || "";
@@ -359,33 +372,47 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     }, [clubId]);
 
     const updateClubGames = useCallback(async (enabledGames: GameDisciplineId[], defaultGame?: GameDisciplineId) => {
-        if (!clubId || enabledGames.length === 0) return;
+        if (!clubId) throw new Error("Kein aktiver Verein ausgewählt.");
+        if (enabledGames.length === 0) throw new Error("Mindestens eine Spiel-Disziplin muss aktiv sein.");
         await updateDoc(doc(db, "clubs", clubId), {
             enabledGames,
-            defaultGame: defaultGame || enabledGames[0]
+            defaultGame: defaultGame && enabledGames.includes(defaultGame) ? defaultGame : enabledGames[0]
         });
     }, [clubId]);
 
     const updateClubPaymentConfig = useCallback(async (paymentConfig: Partial<ClubPaymentConfig>) => {
-        if (!clubId || !club) return;
-        const merged: ClubPaymentConfig = {
-            ...club.paymentConfig,
-            ...paymentConfig
-        };
+        if (!clubId || !club) throw new Error("Kein aktiver Verein ausgewählt.");
+        const normalizedPatch: Partial<ClubPaymentConfig> = { ...paymentConfig };
+        if (normalizedPatch.paypalMeHandle !== undefined) {
+            normalizedPatch.paypalMeHandle = normalizePaypalMeHandle(normalizedPatch.paypalMeHandle);
+        }
+        if (normalizedPatch.treasuryEmail !== undefined) {
+            normalizedPatch.treasuryEmail = normalizedPatch.treasuryEmail.trim();
+        }
+        if (normalizedPatch.webhookSecret !== undefined) {
+            normalizedPatch.webhookSecret = normalizedPatch.webhookSecret.trim();
+        }
+        const merged = Object.fromEntries(
+            Object.entries({
+                ...club.paymentConfig,
+                ...normalizedPatch,
+            }).filter(([, value]) => value !== undefined)
+        ) as unknown as ClubPaymentConfig;
         await updateDoc(doc(db, "clubs", clubId), {
             paymentConfig: merged
         });
     }, [clubId, club]);
 
     const updateClubRuleset = useCallback(async (ruleset: ClubRulesetConfig) => {
-        if (!clubId) return;
+        if (!clubId) throw new Error("Kein aktiver Verein ausgewählt.");
         await updateDoc(doc(db, "clubs", clubId), {
             ruleset
         });
     }, [clubId]);
 
     const updateClubHallOfFameCategories = useCallback(async (hallOfFameCategories: HallOfFameCategoryId[]) => {
-        if (!clubId) return;
+        if (!clubId) throw new Error("Kein aktiver Verein ausgewählt.");
+        if (hallOfFameCategories.length === 0) throw new Error("Mindestens eine Hall-of-Fame-Kategorie muss aktiv sein.");
         await updateDoc(doc(db, "clubs", clubId), {
             hallOfFameCategories
         });

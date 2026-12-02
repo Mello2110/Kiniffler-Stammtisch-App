@@ -1162,7 +1162,15 @@ export const createClub = onCall(async (request) => {
         (request.auth.token?.email ? String(request.auth.token.email).split('@')[0] : '') ||
         'Admin';
 
-    const paypalMeHandle = typeof request.data?.paypalMeHandle === 'string' ? request.data.paypalMeHandle.trim() : '';
+    const rawPaypalHandle = typeof request.data?.paypalMeHandle === 'string' ? request.data.paypalMeHandle : '';
+    const paypalMeHandle = rawPaypalHandle
+        .trim()
+        .replace(/^https?:\/\/(www\.)?paypal\.com\/paypalme\//i, '')
+        .replace(/^https?:\/\/(www\.)?paypal\.me\//i, '')
+        .replace(/^(www\.)?paypal\.me\//i, '')
+        .replace(/^@+/, '')
+        .replace(/\/.*$/, '')
+        .trim();
     const treasuryEmail = typeof request.data?.treasuryEmail === 'string' && request.data.treasuryEmail.trim()
         ? request.data.treasuryEmail.trim()
         : (request.auth.token?.email || '');

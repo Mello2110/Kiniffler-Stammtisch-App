@@ -62,8 +62,11 @@ export default function NotificationSettings() {
         setPreferences(prev => ({ ...prev, ...newPrefs }));
 
         try {
+            const mergedPrefs = Object.fromEntries(
+                Object.entries({ ...preferences, ...newPrefs }).filter(([, val]) => val !== undefined)
+            ) as unknown as NotificationPreferences;
             const payload = {
-                notificationPreferences: { ...preferences, ...newPrefs }
+                notificationPreferences: mergedPrefs
             };
             await updateDoc(clubDoc("members", user.uid), payload);
             if (clubId === "club_original") {

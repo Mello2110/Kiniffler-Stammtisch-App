@@ -31,6 +31,20 @@ export function computeShortPaymentHash(clubId: string, userId: string): string 
 }
 
 /**
+ * Bereinigt ein eingegebenes PayPal.me Handle (entfernt URL-Präfixe, führendes '@' und Slashes).
+ */
+export function normalizePaypalMeHandle(raw?: string): string {
+    return (raw || "")
+        .trim()
+        .replace(/^https?:\/\/(www\.)?paypal\.com\/paypalme\//i, "")
+        .replace(/^https?:\/\/(www\.)?paypal\.me\//i, "")
+        .replace(/^(www\.)?paypal\.me\//i, "")
+        .replace(/^@+/, "")
+        .replace(/\/.*$/, "")
+        .trim();
+}
+
+/**
  * Baut den eindeutigen Verwendungszweck (`[Verein]-[User]-[Token]`) und den PayPal.me Link.
  */
 export function buildSmartPaymentDetails(params: {
@@ -54,11 +68,7 @@ export function buildSmartPaymentDetails(params: {
     const hash4 = computeShortPaymentHash(params.clubId, params.userId);
     const referenceCode = `KP-${cleanClub}-${userShort}-${hash4}`;
 
-    const rawHandle = (params.paypalMeHandle || "")
-        .trim()
-        .replace(/^https?:\/\/(www\.)?paypal\.me\//i, "")
-        .replace(/^paypal\.me\//i, "")
-        .replace(/\/+$/, "");
+    const rawHandle = normalizePaypalMeHandle(params.paypalMeHandle);
 
     const positiveAmount = Math.max(1, Number(params.amountEur || 15)).toFixed(2);
     const paypalUrl = rawHandle

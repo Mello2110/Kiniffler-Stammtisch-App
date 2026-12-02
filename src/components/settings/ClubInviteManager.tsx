@@ -7,7 +7,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useClub } from "@/contexts/ClubContext";
 import { triggerHaptic } from "@/lib/haptics";
 import type { ClubInvite } from "@/types";
-import { Check, Copy, Link2, Plus, Trash2, Users } from "lucide-react";
+import { Check, Copy, Link2, Plus, Trash2, Users, AlertTriangle } from "lucide-react";
 
 export function ClubInviteManager() {
     const { user } = useAuth();
@@ -17,6 +17,7 @@ export function ClubInviteManager() {
     const [maxUses, setMaxUses] = useState<string>("");
     const [isCreating, setIsCreating] = useState(false);
     const [copiedCode, setCopiedCode] = useState<string | null>(null);
+    const [inviteError, setInviteError] = useState<string | null>(null);
 
     useEffect(() => {
         if (!clubId) return;
@@ -37,7 +38,7 @@ export function ClubInviteManager() {
     const handleCreateInvite = async () => {
         if (!user || !club) return;
         setIsCreating(true);
-        triggerHaptic("success");
+        setInviteError(null);
         try {
             const slugPart = (club.slug || "CLUB").replace(/[^a-zA-Z0-9]/g, "").slice(0, 4).toUpperCase();
             const randPart = Math.random().toString(36).slice(2, 7).toUpperCase();
@@ -61,7 +62,16 @@ export function ClubInviteManager() {
                 active: true,
             };
             await setDoc(doc(db, "club_invites", code), payload);
+            triggerHaptic("success");
             setMaxUses("");
+        } catch (err) {
+            console.error("Failed to create invite:", err);
+            const code = (err as { code?: string } | null)?.code;
+            setInviteError(
+                code === "permission-denied"
+                    ? "Keine Berechtigung: Nur Club-Admins können Einladungslinks erstellen."
+                    : "Einladungslink konnte nicht erstellt werden."
+            );
         } finally {
             setIsCreating(false);
         }
@@ -77,8 +87,14 @@ export function ClubInviteManager() {
     };
 
     const handleDelete = async (code: string) => {
-        await deleteDoc(doc(db, "club_invites", code));
-        triggerHaptic("tap");
+        setInviteError(null);
+        try {
+            await deleteDoc(doc(db, "club_invites", code));
+            triggerHaptic("tap");
+        } catch (err) {
+            console.error("Failed to delete invite:", err);
+            setInviteError("Einladungslink konnte nicht gelöscht werden.");
+        }
     };
 
     return (
@@ -135,6 +151,13 @@ export function ClubInviteManager() {
                     </button>
                 </div>
             </div>
+
+            {inviteError && (
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2" role="alert">
+                    <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                    <span>{inviteError}</span>
+                </div>
+            )}
 
             {invites.length > 0 && (
                 <div className="space-y-2">

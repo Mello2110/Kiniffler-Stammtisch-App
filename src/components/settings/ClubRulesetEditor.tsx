@@ -5,7 +5,7 @@ import { useClub } from "@/contexts/ClubContext";
 import { DEFAULT_CLUB_RULESET } from "@/lib/defaultRuleset";
 import { triggerHaptic } from "@/lib/haptics";
 import type { ClubRulesetConfig, CustomPenaltyCatalogItem, GameDisciplineId } from "@/types";
-import { BookOpen, Check, Plus, RotateCcw, Trash2, Coins, Dices, Flame, CircleDot } from "lucide-react";
+import { BookOpen, Check, Plus, RotateCcw, Trash2, Coins, Dices, Flame, CircleDot, AlertTriangle, Loader2, Save } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type RulesTab = GameDisciplineId | "catalog";
@@ -16,6 +16,7 @@ export function ClubRulesetEditor() {
     const [ruleset, setRuleset] = useState<ClubRulesetConfig>(club?.ruleset || DEFAULT_CLUB_RULESET);
     const [saved, setSaved] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
+    const [saveError, setSaveError] = useState<string | null>(null);
 
     // Neuer Strafenkatalog-Eintrag
     const [newLabel, setNewLabel] = useState("");
@@ -26,15 +27,26 @@ export function ClubRulesetEditor() {
         if (club?.ruleset) {
             setRuleset(club.ruleset);
         }
-    }, [club?.ruleset]);
+    }, [club?.id, club?.ruleset]);
 
     const handleSave = async () => {
         setIsSaving(true);
-        triggerHaptic("success");
+        setSaveError(null);
         try {
             await updateClubRuleset(ruleset);
+            triggerHaptic("success");
             setSaved(true);
             setTimeout(() => setSaved(false), 2500);
+        } catch (err) {
+            console.error("Failed to save ruleset:", err);
+            const code = (err as { code?: string } | null)?.code;
+            setSaveError(
+                code === "permission-denied"
+                    ? "Keine Berechtigung: Nur Club-Admins können das Regelwerk speichern."
+                    : err instanceof Error && err.message
+                        ? err.message
+                        : "Regelwerk konnte nicht gespeichert werden."
+            );
         } finally {
             setIsSaving(false);
         }
@@ -433,6 +445,27 @@ export function ClubRulesetEditor() {
                     </div>
                 </div>
             )}
+            {saveError && (
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2" role="alert">
+                    <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                    <span>{saveError}</span>
+                </div>
+            )}
+
+            <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-[11px] text-muted-foreground">
+                    {saved ? "Regelwerk & Strafenkatalog gespeichert." : "Änderungen werden beim Klick rechts übernommen."}
+                </span>
+                <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={isSaving}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                    {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : saved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+                    {saved ? "Gespeichert!" : isSaving ? "Speichere..." : "Regelwerk übernehmen"}
+                </button>
+            </div>
         </div>
     );
 }
