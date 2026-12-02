@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useClub } from "@/contexts/ClubContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLedger } from "@/hooks/useLedger";
-import { buildSmartPaymentDetails } from "@/lib/paymentUtils";
+import { buildSmartPaymentDetails, normalizePaypalMeHandle } from "@/lib/paymentUtils";
 import { triggerHaptic } from "@/lib/haptics";
 import { addDoc, serverTimestamp } from "firebase/firestore";
 import {
@@ -24,7 +24,8 @@ export function SmartPayDepositCard() {
     const { clubId, club, clubCollection } = useClub();
     const { balance, loading: ledgerLoading } = useLedger(user?.uid);
     const syncMode = club?.paymentConfig?.paymentSyncMode || (clubId === "club_original" ? "imap_legacy" : "manual_confirm");
-    const hasPaypalHandle = Boolean(club?.paymentConfig?.paypalMeHandle?.trim());
+    const activePaypalHandle = normalizePaypalMeHandle(club?.paymentConfig?.paypalMeHandle);
+    const hasPaypalHandle = Boolean(activePaypalHandle);
 
     const outstandingDebt = balance < -0.01 ? Number(Math.abs(balance).toFixed(2)) : 0;
     const [amountInput, setAmountInput] = useState<string>("15");
@@ -201,7 +202,7 @@ export function SmartPayDepositCard() {
                         <div className="flex items-center gap-2 text-xs text-amber-400/90">
                             <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                             <span>
-                                Kein PayPal.me-Handle hinterlegt — Betrag wird nicht vorbefüllt.{" "}
+                                Kein PayPal.me-Handle hinterlegt — Empfänger wird nicht vorbefüllt.{" "}
                                 <Link href="/options" className="underline hover:text-amber-300">
                                     In Club-Optionen festlegen
                                 </Link>
@@ -238,11 +239,21 @@ export function SmartPayDepositCard() {
                     )}
                 </div>
 
-                {club?.paymentConfig?.treasuryEmail && (
-                    <div className="text-xs text-muted-foreground">
-                        Kassen-Konto: <strong className="text-foreground">{club.paymentConfig.treasuryEmail}</strong>
-                    </div>
-                )}
+                <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                    {hasPaypalHandle && (
+                        <div>
+                            Empfänger:{" "}
+                            <strong className="text-foreground font-mono">
+                                {`paypal.me/${activePaypalHandle}`}
+                            </strong>
+                        </div>
+                    )}
+                    {club?.paymentConfig?.treasuryEmail && (
+                        <div>
+                            Kassen-Konto: <strong className="text-foreground">{club.paymentConfig.treasuryEmail}</strong>
+                        </div>
+                    )}
+                </div>
             </div>
 
             {showQr && (
@@ -259,11 +270,11 @@ export function SmartPayDepositCard() {
                     </div>
                     <div className="space-y-2 text-xs text-muted-foreground">
                         <div className="font-bold text-foreground text-sm">
-                            Scannen & mit Verwendungszweck absenden
+                            Scannen &amp; direkt an {hasPaypalHandle ? activePaypalHandle : "die Vereinskasse"} senden
                         </div>
                         <p>
-                            1. Scanne den QR-Code mit deiner Smartphone-Kamera.<br />
-                            2. Füge den kopierten Code <code className="text-primary font-bold">{paymentDetails.referenceCode}</code> ins PayPal-Mitteilungsfeld ein.<br />
+                            1. Scanne den QR-Code mit deiner Smartphone-Kamera (öffnet PayPal direkt beim richtigen Empfänger).<br />
+                            2. Gib <strong>{amount.toFixed(2)} €</strong> ein und füge den kopierten Code <code className="text-primary font-bold">{paymentDetails.referenceCode}</code> ins Mitteilungsfeld ein.<br />
                             3. Nach dem Senden wird dein Saldo automatisch ausgeglichen.
                         </p>
                     </div>

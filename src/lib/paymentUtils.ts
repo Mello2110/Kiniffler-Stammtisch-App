@@ -9,8 +9,9 @@
  */
 
 export interface SmartPaymentDetails {
-    referenceCode: string; // z.B. "KANPAI-STAMMTISCH-KAVG97-8F2A"
-    paypalUrl: string;     // z.B. "https://www.paypal.com/paypalme/marcelmueller/21.00EUR"
+    referenceCode: string; // z.B. "KP-STAMMTISCH-KAVG97-8F2A"
+    paypalUrl: string;     // z.B. "https://www.paypal.com/paypalme/TheKiniffler"
+    paypalHandle: string;  // z.B. "TheKiniffler"
     amountEur: number;
     clubSlug: string;
     userId: string;
@@ -71,13 +72,16 @@ export function buildSmartPaymentDetails(params: {
     const rawHandle = normalizePaypalMeHandle(params.paypalMeHandle);
 
     const positiveAmount = Math.max(1, Number(params.amountEur || 15)).toFixed(2);
+    // PayPal's mobile Universal Links reject trailing "/<amount>EUR" segments and fall back to the app home screen.
+    // Using the clean profile URL routes directly to the recipient in both mobile PayPal app and browser.
     const paypalUrl = rawHandle
-        ? `https://www.paypal.com/paypalme/${encodeURIComponent(rawHandle)}/${positiveAmount}EUR`
+        ? `https://www.paypal.com/paypalme/${encodeURIComponent(rawHandle)}`
         : `https://www.paypal.com/myaccount/transfer/homepage/pay`;
 
     return {
         referenceCode,
         paypalUrl,
+        paypalHandle: rawHandle,
         amountEur: parseFloat(positiveAmount),
         clubSlug: cleanClub,
         userId: params.userId,
