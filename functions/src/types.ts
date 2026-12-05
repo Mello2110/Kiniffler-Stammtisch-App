@@ -193,9 +193,13 @@ export interface KniffelSheet {
 
 export type LedgerTransactionCategory = 'paypal_deposit' | 'paypal_withdrawal' | 'contribution' | 'penalty' | 'expense' | 'donation' | 'refund' | 'uncategorized';
 
+export type LedgerAssignmentStatus = 'matched' | 'system_intentional' | 'unassigned_review';
+
+export type LedgerEntrySource = 'imap' | 'webhook' | 'manual_confirm' | 'manual_treasurer' | 'system_auto';
+
 export interface LedgerEntry {
     id: string; // Document ID
-    userId: string; // Firebase UID
+    userId: string; // Firebase UID or 'system'
     amount: number; // Positive for inflow, negative for outflow
     type: LedgerTransactionCategory;
     description: string; // e.g. "Zahlung erhalten von Max Mustermann" or "Monatsbeitrag Mai"
@@ -207,4 +211,13 @@ export interface LedgerEntry {
     
     // If it's linked to another document (e.g. a penalty or contribution ID)
     linkedDocId?: string;
+
+    // Review / Quarantine & Audit metadata
+    assignmentStatus?: LedgerAssignmentStatus;
+    needsReview?: boolean;
+    rawCounterparty?: string;
+    rawNote?: string;
+    source?: LedgerEntrySource;
+    reassignedBy?: string;
+    reassignedAt?: any;
 }

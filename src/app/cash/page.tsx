@@ -1,11 +1,14 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { query, orderBy } from "firebase/firestore";
+import { query, orderBy, doc, updateDoc } from "firebase/firestore";
+import { db } from "@/lib/firebase";
 import { useFirestoreQuery } from "@/hooks/useFirestoreQuery";
 import { CashBalance } from "@/components/cash/CashBalance";
 import { SmartPayDepositCard } from "@/components/cash/SmartPayDepositCard";
 import { PendingDepositsCard } from "@/components/cash/PendingDepositsCard";
+import { UnassignedPaymentsCard } from "@/components/cash/UnassignedPaymentsCard";
+import { ManualTransactionModal } from "@/components/cash/ManualTransactionModal";
 import { ContributionTable } from "@/components/cash/ContributionTable";
 import { ExpensesTable } from "@/components/cash/ExpensesTable";
 import { DonationTable } from "@/components/cash/DonationTable";
@@ -17,7 +20,7 @@ import { EditPenaltyModal } from "@/components/stats/EditPenaltyModal";
 import { EditExpenseModal } from "@/components/cash/EditExpenseModal";
 import { EditLedgerEntryModal } from "@/components/cash/EditLedgerEntryModal";
 import type { Member, Penalty, Expense, LedgerEntry } from "@/types";
-import { Wallet, PiggyBank, History } from "lucide-react";
+import { Wallet, PiggyBank, History, PlusCircle, AlertTriangle, Check, Loader2 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useClub } from "@/contexts/ClubContext";
 import { EditableHeader } from "@/components/common/EditableHeader";
@@ -29,13 +32,16 @@ type CashTab = "outstanding" | "contributions" | "ledger";
 
 export default function CashPage() {
     const { user } = useAuth();
-    const { clubId, clubCollection } = useClub();
+    const { clubId, club, clubCollection, clubDoc } = useClub();
     const [isPenaltyModalOpen, setIsPenaltyModalOpen] = useState(false);
+    const [isManualModalOpen, setIsManualModalOpen] = useState(false);
     const [editingPenalty, setEditingPenalty] = useState<Penalty | null>(null);
     const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
     const [editingLedgerEntry, setEditingLedgerEntry] = useState<LedgerEntry | null>(null);
     const [activeTab, setActiveTab] = useState<CashTab>("outstanding");
     const [isLoadingMembers, setIsLoadingMembers] = useState(true);
+    const [quickPaypalName, setQuickPaypalName] = useState("");
+    const [isSavingPaypalName, setIsSavingPaypalName] = useState(false);
     const currentYear = new Date().getFullYear();
 
     // Fetch real members (club-scoped)
@@ -55,13 +61,50 @@ export default function CashPage() {
         }
     }, [membersLoading]);
 
+    const currentMember = useMemo(() => {
+        if (!user) return null;
+        return (members || []).find((m) => m.id === user.uid) || null;
+    }, [user, members]);
+
+    // Strict role guard: only Admin or Kassenwart can manage finances
     const canManageFinance = useMemo(() => {
-        if (!user || membersLoading) return false;
-        return true; // GLOBAL ACCESS UNLOCKED FOR EVENT
-    }, [user, membersLoading]);
+        if (!currentMember || membersLoading) return false;
+        return (
+            currentMember.isAdmin === true ||
+            currentMember.role === "Admin" ||
+            currentMember.role === "Kassenwart" ||
+            (Array.isArray(currentMember.roles) &&
+                (currentMember.roles.includes("Admin") || currentMember.roles.includes("Kassenwart")))
+        );
+    }, [currentMember, membersLoading]);
+
+    const syncMode =
+        club?.paymentConfig?.paymentSyncMode ||
+        (clubId === "club_original" ? "imap_legacy" : "manual_confirm");
+    const needsOwnPaypalName =
+        (syncMode === "imap_legacy" || syncMode === "auto_webhook") &&
+        Boolean(currentMember) &&
+        !(currentMember?.paypalName && currentMember.paypalName.trim().length >= 2);
+
+    const handleSaveQuickPaypalName = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmed = quickPaypalName.trim();
+        if (!user?.uid || trimmed.length < 2 || isSavingPaypalName) return;
+        setIsSavingPaypalName(true);
+        try {
+            await updateDoc(clubDoc("members", user.uid), { paypalName: trimmed });
+            if (clubId === "club_original") {
+                await updateDoc(doc(db, "members", user.uid), { paypalName: trimmed }).catch(() => {});
+            }
+            setQuickPaypalName("");
+        } catch (err) {
+            console.error("Error saving PayPal name:", err);
+        } finally {
+            setIsSavingPaypalName(false);
+        }
+    };
 
     // Calculate total outstanding using the same "positive pool" algorithm as OutstandingPayments
-    // This ensures the header value is always in sync with the list below.
     const totalOutstanding = useMemo(() => {
         const memberIds = new Set((members || []).map(m => m.id));
         const entriesByUser: { [uid: string]: number[] } = {};
@@ -99,13 +142,23 @@ export default function CashPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
+                        {canManageFinance && (
+                            <button
+                                type="button"
+                                onClick={() => setIsManualModalOpen(true)}
+                                className="min-h-[44px] flex items-center gap-2 bg-primary text-primary-foreground hover:bg-primary/90 px-4 py-2 rounded-xl text-sm font-bold shadow-sm transition-colors cursor-pointer"
+                            >
+                                <PlusCircle className="h-4 w-4" />
+                                Buchung erfassen
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() => setActiveTab("ledger")}
-                            className="flex items-center gap-2 bg-primary/15 text-primary hover:bg-primary/25 border border-primary/25 px-4 py-2 rounded-xl text-sm font-bold transition-colors cursor-pointer"
+                            className="min-h-[44px] flex items-center gap-2 bg-primary/15 text-primary hover:bg-primary/25 border border-primary/25 px-4 py-2 rounded-xl text-sm font-bold transition-colors cursor-pointer"
                         >
                             <History className="h-4 w-4" />
-                            PayPal Sync
+                            Ledger &amp; Sync
                         </button>
                         <div className="hidden sm:block h-10 w-px bg-border mx-1" />
                         <div className="hidden sm:flex flex-col items-end">
@@ -117,6 +170,46 @@ export default function CashPage() {
                 </div>
             </div>
 
+            {/* Self-service prompt if member is missing PayPal name in Auto-Sync mode */}
+            {needsOwnPaypalName && (
+                <form
+                    onSubmit={handleSaveQuickPaypalName}
+                    className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                >
+                    <div className="flex items-start gap-3">
+                        <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                            <div className="text-sm font-bold text-amber-200">
+                                Dein PayPal-Name fehlt noch
+                            </div>
+                            <p className="text-xs text-amber-200/80">
+                                Euer Verein nutzt den automatischen PayPal-Abgleich. Hinterlege deinen exakten Vor- und
+                                Nachnamen wie bei PayPal, damit Ein- und Auszahlungen automatisch deinem Konto zugeordnet werden.
+                            </p>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-2 w-full md:w-auto shrink-0">
+                        <input
+                            type="text"
+                            value={quickPaypalName}
+                            onChange={(e) => setQuickPaypalName(e.target.value)}
+                            placeholder="z.B. Max Mustermann"
+                            required
+                            minLength={2}
+                            className="min-h-[44px] rounded-xl border border-white/15 bg-background px-3 py-2 text-xs flex-1 md:w-48 min-w-0"
+                        />
+                        <button
+                            type="submit"
+                            disabled={isSavingPaypalName || quickPaypalName.trim().length < 2}
+                            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                            {isSavingPaypalName ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                            Speichern
+                        </button>
+                    </div>
+                </form>
+            )}
+
             {/* Top: Balance */}
             <ErrorBoundary fallbackTitle="Kassenstand konnte nicht geladen werden.">
                 <CashBalance members={members || []} totalOutstanding={totalOutstanding} />
@@ -125,6 +218,11 @@ export default function CashPage() {
             {/* Phase 5: Self-Service Smart Deposit (QR-Code & PayPal.me Token Link) */}
             <ErrorBoundary fallbackTitle="Smart Deposit konnte nicht geladen werden.">
                 <SmartPayDepositCard />
+            </ErrorBoundary>
+
+            {/* Quarantäne-Prüfbanner für unzugeordnete PayPal/Webhook-Zahlungen */}
+            <ErrorBoundary fallbackTitle="Unzugeordnete Zahlungen konnten nicht geladen werden.">
+                <UnassignedPaymentsCard members={members || []} canManage={canManageFinance} />
             </ErrorBoundary>
 
             {/* 1-Klick-Freigabe gemeldeter Einzahlungen (für Vereine im manual_confirm-Modus) */}
@@ -261,11 +359,22 @@ export default function CashPage() {
                 {activeTab === "ledger" && (
                     <div className="max-w-full overflow-x-auto">
                         <ErrorBoundary fallbackTitle="PayPal-Ledger konnte nicht geladen werden.">
-                            <PayPalLedger members={members || []} />
+                            <PayPalLedger
+                                members={members || []}
+                                canManage={canManageFinance}
+                                onEditEntry={(entry) => setEditingLedgerEntry(entry)}
+                            />
                         </ErrorBoundary>
                     </div>
                 )}
             </div>
+
+            {isManualModalOpen && canManageFinance && (
+                <ManualTransactionModal
+                    members={members || []}
+                    onClose={() => setIsManualModalOpen(false)}
+                />
+            )}
 
             {isPenaltyModalOpen && canManageFinance && (
                 <AddPenaltyModal
@@ -285,6 +394,7 @@ export default function CashPage() {
             {editingLedgerEntry && canManageFinance && (
                 <EditLedgerEntryModal
                     entry={editingLedgerEntry}
+                    members={members || []}
                     onClose={() => setEditingLedgerEntry(null)}
                 />
             )}

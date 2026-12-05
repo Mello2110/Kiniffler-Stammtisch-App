@@ -33,6 +33,8 @@ function ProfilePageContent() {
 
     // --- Form State ---
     const [name, setName] = useState("");
+    const [paypalName, setPaypalName] = useState("");
+    const [paypalEmail, setPaypalEmail] = useState("");
     const [avatarIcon, setAvatarIcon] = useState("");
     const [avatarColor, setAvatarColor] = useState("indigo"); // color key, e.g. "lachs"
     const [showAvatarPicker, setShowAvatarPicker] = useState(false);
@@ -64,6 +66,8 @@ function ProfilePageContent() {
                     const data = docSnap.data() as Member;
                     setMember({ ...data, id: docSnap.id });
                     setName(data.name || "");
+                    setPaypalName(data.paypalName || "");
+                    setPaypalEmail(data.paypalEmail || "");
                     setAvatarIcon(data.avatar?.icon || "");
                     setAvatarColor(data.avatar?.bgColor || "indigo");
                 } else {
@@ -132,6 +136,8 @@ function ProfilePageContent() {
         try {
             const updatePayload = {
                 name: name.trim(),
+                paypalName: paypalName.trim(),
+                paypalEmail: paypalEmail.trim().toLowerCase(),
                 avatar: {
                     icon: avatarIcon,
                     bgColor: avatarColor,
@@ -272,6 +278,40 @@ function ProfilePageContent() {
                             <p className="text-xs text-muted-foreground">
                                 Die E-Mail-Adresse ist mit deinem Login verknüpft und kann hier nicht geändert werden.
                             </p>
+                        </div>
+
+                        {/* PayPal Data (Self-Service for automatic treasury matching) */}
+                        <div className="grid sm:grid-cols-2 gap-4 pt-2 border-t border-border/50">
+                            <div className="space-y-2">
+                                <label className="text-sm font-bold text-primary uppercase tracking-wider">
+                                    PayPal-Name (Anzeigename)
+                                </label>
+                                <input
+                                    type="text"
+                                    value={paypalName}
+                                    onChange={(e) => setPaypalName(e.target.value)}
+                                    className="w-full p-4 rounded-xl border bg-background text-base focus:ring-2 focus:ring-primary/20 outline-none transition-all font-medium"
+                                    placeholder="z.B. Max Mustermann"
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                    Exakter Vor- und Nachname wie bei PayPal — wichtig für automatische Ein- &amp; Auszahlungen.
+                                </p>
+                            </div>
+                            <div className="space-y-2">
+                                <label className="text-sm font-bold text-muted-foreground uppercase tracking-wider">
+                                    PayPal-E-Mail (optional)
+                                </label>
+                                <input
+                                    type="email"
+                                    value={paypalEmail}
+                                    onChange={(e) => setPaypalEmail(e.target.value)}
+                                    className="w-full p-4 rounded-xl border bg-background text-base focus:ring-2 focus:ring-primary/20 outline-none transition-all"
+                                    placeholder="Falls abweichend von Login-E-Mail"
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                    Zusätzlicher Fallback für den automatischen PayPal-Abgleich.
+                                </p>
+                            </div>
                         </div>
 
                         {/* Password Change Section */}

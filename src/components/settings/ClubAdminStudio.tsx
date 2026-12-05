@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
-import { getDoc } from "firebase/firestore";
+import { getDoc, getDocs, collection, where, updateDoc, query, orderBy } from "firebase/firestore";
+import { db, deleteCloudinaryImage } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 import { useClub } from "@/contexts/ClubContext";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { useFirestoreQuery } from "@/hooks/useFirestoreQuery";
 import { ALL_GAME_PLUGINS } from "@/games/registry";
 import { generateClubThemeTokens } from "@/lib/oklchTheme";
 import { DEFAULT_PRIMARY_HEX, DEFAULT_ACCENT_HEX, DEFAULT_HALL_OF_FAME_CATEGORIES } from "@/lib/defaultRuleset";
@@ -12,9 +14,8 @@ import { normalizePaypalMeHandle } from "@/lib/paymentUtils";
 import { ClubRulesetEditor } from "./ClubRulesetEditor";
 import { ClubInviteManager } from "./ClubInviteManager";
 import { ClubLogo } from "@/components/common/ClubLogo";
-import { deleteCloudinaryImage } from "@/lib/firebase";
 import { triggerHaptic } from "@/lib/haptics";
-import type { GameDisciplineId, HallOfFameCategoryId } from "@/types";
+import type { GameDisciplineId, HallOfFameCategoryId, Member } from "@/types";
 import {
     Palette,
     Gamepad2,
@@ -182,6 +183,7 @@ export function ClubAdminStudio() {
     const {
         clubId,
         club,
+        clubCollection,
         clubDoc,
         createNewClub,
         updateClubTheme,
@@ -190,6 +192,18 @@ export function ClubAdminStudio() {
         updateClubPaymentConfig,
         updateClubHallOfFameCategories,
     } = useClub();
+
+    const qClubMembers = useMemo(
+        () => (clubId ? query(clubCollection("members"), orderBy("name", "asc")) : null),
+        [clubId, clubCollection]
+    );
+    const { data: clubMembers } = useFirestoreQuery<Member>(qClubMembers);
+
+    const membersMissingPaypalName = useMemo(() => {
+        return (clubMembers || []).filter(
+            (m) => !(m.paypalName && m.paypalName.trim().length >= 2)
+        );
+    }, [clubMembers]);
 
     const [activeTab, setActiveTab] = useState<StudioTab>("design");
     const [isAdmin, setIsAdmin] = useState<boolean>(true);
@@ -587,12 +601,25 @@ export function ClubAdminStudio() {
             setPaymentError("Bitte einen gültigen Monatsbeitrag (ab 0 €) eingeben.");
             return;
         }
+        const cleanSecret = webhookSecret.trim();
+        if (paymentSyncMode === "auto_webhook") {
+            if (!cleanSecret) {
+                setPaymentError("Sicherheitsblockade: Für den automatischen Webhook-Sync muss zuerst ein Webhook-Secret erzeugt werden.");
+                return;
+            }
+            if (membersMissingPaypalName.length > 0) {
+                const missingNames = membersMissingPaypalName.map((m) => m.name).join(", ");
+                setPaymentError(
+                    `Sicherheitsblockade: Automatischer Sync kann erst aktiviert werden, wenn alle Mitglieder ihren PayPal-Namen hinterlegt haben. Fehlt noch bei: ${missingNames}`
+                );
+                return;
+            }
+        }
         setPaymentError(null);
         setIsSavingPayment(true);
         try {
             const cleanHandle = normalizePaypalMeHandle(paypalHandle);
             const cleanEmail = treasuryEmail.trim();
-            const cleanSecret = webhookSecret.trim();
 
             await updateClubPaymentConfig({
                 paypalMeHandle: cleanHandle,
@@ -603,6 +630,22 @@ export function ClubAdminStudio() {
                 paymentSyncMode,
                 webhookSecret: cleanSecret,
             });
+
+            // Synchronisiere requirePaypalName auf bestehenden Einladungslinks dieses Clubs
+            const nextRequirePaypal = paymentSyncMode === "auto_webhook" || paymentSyncMode === "imap_legacy";
+            try {
+                const invSnap = await getDocs(
+                    query(collection(db, "club_invites"), where("clubId", "==", clubId))
+                );
+                await Promise.all(
+                    invSnap.docs.map((invDoc) =>
+                        updateDoc(invDoc.ref, { requirePaypalName: nextRequirePaypal }).catch(() => {})
+                    )
+                );
+            } catch {
+                // Non-critical invite sync
+            }
+
             setPaypalHandle(cleanHandle);
             setTreasuryEmail(cleanEmail);
             setWebhookSecret(cleanSecret);
@@ -1294,6 +1337,68 @@ export function ClubAdminStudio() {
                                 </div>
                             </div>
                         )}
+
+                        {/* Readiness-Check & Sicherheits-Status pro Kassenmodus */}
+                        <div
+                            className={cn(
+                                "rounded-xl border p-3.5 space-y-2 text-xs break-words",
+                                (paymentSyncMode === "auto_webhook" || paymentSyncMode === "imap_legacy") &&
+                                    membersMissingPaypalName.length > 0
+                                    ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                            )}
+                        >
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                                <span>
+                                    {paymentSyncMode === "imap_legacy"
+                                        ? "Stammtisch iCloud-IMAP Status"
+                                        : paymentSyncMode === "auto_webhook"
+                                        ? "Webhook-Sync Voraussetzungen"
+                                        : "1-Klick-Bestätigung (Manuelle Kasse)"}
+                                </span>
+                                {(paymentSyncMode === "imap_legacy" || paymentSyncMode === "auto_webhook") && (
+                                    <span className="font-mono text-[11px]">
+                                        {(clubMembers?.length || 0) - membersMissingPaypalName.length}/
+                                        {clubMembers?.length || 0} PayPal-Namen gepflegt
+                                    </span>
+                                )}
+                            </div>
+
+                            {(paymentSyncMode === "imap_legacy" || paymentSyncMode === "auto_webhook") &&
+                                membersMissingPaypalName.length > 0 && (
+                                    <div className="text-[11px] leading-relaxed">
+                                        <strong>Fehlende PayPal-Namen:</strong>{" "}
+                                        {membersMissingPaypalName.map((m) => m.name).join(", ")}.{" "}
+                                        Mitglieder können ihren PayPal-Namen selbst unter <em>Profil</em> oder direkt auf der{" "}
+                                        <em>Kassen-Seite</em> hinterlegen (oder Admins unter <em>Mitglieder</em>).
+                                    </div>
+                                )}
+
+                            {paymentSyncMode === "imap_legacy" && (
+                                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                    Ein- &amp; Auszahlungen werden über den persönlichen <code className="text-foreground">KP-...</code>-Code
+                                    oder PayPal-Namen dem Mitglied zugeordnet. Für <strong>accountunabhängige Kassenbuchungen</strong> (z. B.
+                                    externe Einzahlungen) nutze das Tag <code className="text-foreground font-bold">#KASSE</code>. Unbekannte
+                                    Absender landen automatisch im Quarantäne-Banner zur 1-Klick-Prüfung.
+                                </p>
+                            )}
+
+                            {paymentSyncMode === "auto_webhook" && (
+                                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                    Erfordert ein generiertes <strong>Webhook-Secret</strong> und vollständige <strong>PayPal-Namen</strong> aller
+                                    Mitglieder. Unterstützt Einzahlungen, Auszahlungen, <code className="text-foreground">#KASSE</code> und
+                                    Quarantäne für externe Zahlungen.
+                                </p>
+                            )}
+
+                            {paymentSyncMode === "manual_confirm" && (
+                                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                    Mitglieder melden Einzahlungen per 1-Klick, der Kassenwart bestätigt sie auf der Kassen-Seite.
+                                    Auszahlungen an Mitglieder und accountunabhängige Kassenbewegungen buchst du dort über{" "}
+                                    <strong>„Buchung erfassen“</strong>.
+                                </p>
+                            )}
+                        </div>
 
                         {paymentError && (
                             <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2" role="alert">

@@ -50,6 +50,9 @@ export function ClubInviteManager() {
                     : null;
             const parsedMax = parseInt(maxUses, 10);
 
+            const syncMode =
+                club.paymentConfig?.paymentSyncMode ||
+                (clubId === "club_original" ? "imap_legacy" : "manual_confirm");
             const payload: ClubInvite = {
                 code,
                 clubId,
@@ -60,6 +63,7 @@ export function ClubInviteManager() {
                 maxUses: !isNaN(parsedMax) && parsedMax > 0 ? parsedMax : null,
                 usedCount: 0,
                 active: true,
+                requirePaypalName: syncMode === "imap_legacy" || syncMode === "auto_webhook",
             };
             await setDoc(doc(db, "club_invites", code), payload);
             triggerHaptic("success");

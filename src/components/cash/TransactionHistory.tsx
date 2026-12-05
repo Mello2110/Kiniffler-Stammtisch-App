@@ -71,14 +71,8 @@ export function TransactionHistory({ entries, members }: TransactionHistoryProps
     const [isOpen, setIsOpen] = useState(false);
 
     // Fetch expenses directly — these are Kassen-Abgänge and must appear in the history
-    const qExpenses = useMemo(() => query(clubCollection("expenses"), orderBy("date", "desc")), [clubId, clubCollection]);
+    const qExpenses = useMemo(() => query(clubCollection("expenses"), orderBy("date", "desc")), [clubCollection]);
     const { data: expenses } = useFirestoreQuery<Expense>(qExpenses);
-
-    const getMemberName = (userId: string): string => {
-        if (!userId || userId === "system") return "Kasse / System-Einzahlung";
-        const member = members.find(m => m.id === userId);
-        return member ? member.name : "Unbekannt";
-    };
 
     /**
      * Merge ledger entries + expenses into a single sorted list.
@@ -88,16 +82,26 @@ export function TransactionHistory({ entries, members }: TransactionHistoryProps
      * LedgerEntries are member-level bookings (contributions, PayPal deposits, penalties, etc.).
      */
     const sortedEntries = useMemo((): DisplayEntry[] => {
-        const ledgerDisplayEntries: DisplayEntry[] = entries.map(entry => ({
-            id: `ledger_${entry.id}`,
-            date: entry.date,
-            amount: entry.amount ?? 0,
-            label: TYPE_TRANSLATIONS[entry.type] ?? entry.type,
-            description: entry.description ?? "",
-            participantName: getMemberName(entry.userId),
-            participantIsSystem: entry.userId === "system",
-            source: "ledger" as const,
-        }));
+        const resolveMemberName = (userId: string): string => {
+            if (!userId || userId === "system") return "Kasse / System-Einzahlung";
+            const member = members.find(m => m.id === userId);
+            return member ? member.name : "Unbekannt";
+        };
+
+        // Filter out redundant system-side expense ledger entries because `expenses` collection
+        // already renders the Kasse -> Member outflow cleanly once.
+        const ledgerDisplayEntries: DisplayEntry[] = entries
+            .filter(entry => !(entry.type === "expense" && entry.userId === "system"))
+            .map(entry => ({
+                id: `ledger_${entry.id}`,
+                date: entry.date,
+                amount: entry.amount ?? 0,
+                label: TYPE_TRANSLATIONS[entry.type] ?? entry.type,
+                description: entry.description ?? "",
+                participantName: resolveMemberName(entry.userId),
+                participantIsSystem: entry.userId === "system",
+                source: "ledger" as const,
+            }));
 
         const expenseDisplayEntries: DisplayEntry[] = (expenses ?? []).map(exp => ({
             id: `expense_${exp.id}`,

@@ -24,6 +24,7 @@ export interface Member {
     isAdmin?: boolean;
     email?: string; // Added for linking Auth User to Member
     paypalName?: string; // PayPal display name for automatic payment matching
+    paypalEmail?: string; // Optional dedicated PayPal email for matching
     birthday?: string; // YYYY-MM-DD
     notificationPreferences?: NotificationPreferences;
 }
@@ -195,6 +196,8 @@ export interface KniffelSheet {
 // --- Ledger & Wallet Integration Types ---
 
 export type LedgerTransactionCategory = 'paypal_deposit' | 'paypal_withdrawal' | 'contribution' | 'penalty' | 'expense' | 'donation' | 'refund' | 'uncategorized';
+export type LedgerAssignmentStatus = 'matched' | 'system_intentional' | 'unassigned_review';
+export type LedgerEntrySource = 'imap' | 'webhook' | 'manual_confirm' | 'manual_treasurer' | 'system_auto';
 
 export interface LedgerEntry {
     id: string; // Document ID
@@ -210,6 +213,15 @@ export interface LedgerEntry {
     
     // If it's linked to another document (e.g. a penalty or contribution ID)
     linkedDocId?: string;
+
+    // Review / Quarantine & Audit metadata
+    assignmentStatus?: LedgerAssignmentStatus;
+    needsReview?: boolean;
+    rawCounterparty?: string;
+    rawNote?: string;
+    source?: LedgerEntrySource;
+    reassignedBy?: string;
+    reassignedAt?: any;
 }
 
 // --- Token & Award System Types ---
@@ -376,6 +388,7 @@ export interface ClubInvite {
     maxUses?: number | null;
     usedCount: number;
     active: boolean;
+    requirePaypalName?: boolean;
 }
 
 export interface PendingDeposit {

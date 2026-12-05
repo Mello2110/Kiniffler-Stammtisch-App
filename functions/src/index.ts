@@ -848,6 +848,7 @@ export const cleanDuplicates = onRequest({ cors: true, timeoutSeconds: 120 }, as
 // PHASE 5: FAIL-SAFE SELF-SERVICE PAYMENT WEBHOOK / INBOUND MAIL ENDPOINT
 // =========================================================================
 import { createLedgerEntry } from './ledgerService';
+import { hasSystemKasseTag } from './categorization';
 
 export const inboundPaymentWebhook = onRequest({ cors: true, timeoutSeconds: 60 }, async (req, res) => {
     if (req.method !== 'POST') {
@@ -858,6 +859,7 @@ export const inboundPaymentWebhook = onRequest({ cors: true, timeoutSeconds: 60 
     try {
         const body = req.body || {};
         // Unterstützt sowohl JSON-Payloads (Webhook/IPN) als auch weitergeleitete E-Mail-Payloads (Cloudflare/SendGrid/Mailgun)
+        const subjectStr = String(body.subject || '');
         const rawNote = String(
             body.note ||
             body.custom ||
@@ -867,21 +869,42 @@ export const inboundPaymentWebhook = onRequest({ cors: true, timeoutSeconds: 60 
             body.html ||
             JSON.stringify(body)
         );
+        const combinedText = `${subjectStr} ${rawNote}`;
 
         const txId = String(body.txn_id || body.transactionId || body.id || `webhook_${Date.now()}`);
         let rawAmount = parseFloat(String(body.mc_gross || body.amount?.value || body.amount || 0));
-        if (!rawAmount || isNaN(rawAmount) || rawAmount <= 0) {
+        if (!rawAmount || isNaN(rawAmount)) {
             // Fallback: Deutscher PayPal-Mail-Text ("15,00 €" oder "15.00 EUR")
-            const amtMatch = rawNote.match(/(\d+(?:[.,]\d{1,2})?)\s*(?:€|EUR)/i);
+            const amtMatch = combinedText.match(/(-?\d+(?:[.,]\d{1,2})?)\s*(?:€|EUR)/i);
             if (amtMatch) {
                 rawAmount = parseFloat(amtMatch[1].replace(',', '.'));
             }
         }
+        const absAmount = Math.abs(rawAmount || 0);
+        if (!absAmount || isNaN(absAmount) || absAmount <= 0) {
+            res.status(400).json({ error: 'Invalid non-zero payment amount required.' });
+            return;
+        }
+
+        // Determine direction: deposit vs withdrawal
+        const rawDirection = String(body.direction || body.type || '').toLowerCase();
+        const lowerSubj = subjectStr.toLowerCase();
+        const isWithdrawal =
+            rawDirection === 'withdrawal' ||
+            rawDirection === 'out' ||
+            rawDirection === 'paypal_withdrawal' ||
+            rawAmount < 0 ||
+            ((!lowerSubj.includes('erhalten') && !lowerSubj.includes('received')) &&
+                (lowerSubj.includes('gesendet') || lowerSubj.includes('sent') || lowerSubj.includes('zahlung an')));
+
+        const signedAmount = isWithdrawal ? -absAmount : absAmount;
+        const ledgerType = isWithdrawal ? 'paypal_withdrawal' : 'paypal_deposit';
+
         const txDateIso = body.payment_date
             ? new Date(body.payment_date).toISOString()
             : (body.dateIso || new Date().toISOString());
 
-        const tokenMatch = rawNote.match(/\bKP-([A-Z0-9]{2,12})-([A-Z0-9]{4,8})-([A-F0-9]{4})\b/i);
+        const tokenMatch = combinedText.match(/\bKP-([A-Z0-9]{2,12})-([A-Z0-9]{4,8})-([A-F0-9]{4})\b/i);
         const queryClubId = typeof req.query.clubId === 'string' ? req.query.clubId.trim() : '';
 
         // 1. Resolve Club (entweder explizit über ?clubId= oder über das KP-Token)
@@ -898,22 +921,62 @@ export const inboundPaymentWebhook = onRequest({ cors: true, timeoutSeconds: 60 
             }
         }
 
-        // 2. Verify Webhook Secret if configured on Club
+        // 2. Verify Webhook Secret (MANDATORY — prevents unauthenticated external bookings)
         const targetClubSnap = await db.collection('clubs').doc(targetClubId).get();
         if (!targetClubSnap.exists) {
             res.status(404).json({ error: 'Target club not found.' });
             return;
         }
-        const expectedSecret = targetClubSnap.data()?.paymentConfig?.webhookSecret;
-        const providedSecret = String(req.query.secret || req.headers['x-kanpai-secret'] || body.secret || '');
-        if (expectedSecret && providedSecret !== expectedSecret) {
+        const expectedSecret = String(targetClubSnap.data()?.paymentConfig?.webhookSecret || '').trim();
+        if (!expectedSecret) {
+            res.status(403).json({ error: 'Webhook is not enabled: no webhookSecret configured on this club.' });
+            return;
+        }
+        const providedSecret = String(req.query.secret || req.headers['x-kanpai-secret'] || body.secret || '').trim();
+        if (providedSecret !== expectedSecret) {
             res.status(401).json({ error: 'Unauthorized: Invalid webhook secret.' });
             return;
         }
 
-        // 3. Resolve Member inside Club (per KP-Token oder Absendername-Fallback)
-        let matchedMemberId = 'system';
-        let matchedMemberName = 'System / Kasse';
+        const rawCounterparty = String(body.senderName || body.payerName || body.recipientName || body.payerEmail || '').trim();
+
+        // 2b. Explicit #KASSE / KASSE: tag for intentional account-independent treasury bookings
+        if (hasSystemKasseTag(combinedText)) {
+            const label = isWithdrawal ? 'Kassen-Auszahlung (#KASSE)' : 'Kassen-Einzahlung (#KASSE)';
+            const description = `${label} via Webhook${rawCounterparty ? ` (${rawCounterparty})` : ''}`;
+            const created = await createLedgerEntry(
+                db,
+                'system',
+                signedAmount,
+                ledgerType,
+                description,
+                txId,
+                undefined,
+                txDateIso,
+                targetClubId,
+                {
+                    assignmentStatus: 'system_intentional',
+                    needsReview: false,
+                    rawCounterparty: rawCounterparty || undefined,
+                    rawNote: subjectStr || rawNote.slice(0, 120),
+                    source: 'webhook',
+                }
+            );
+            res.status(200).json({
+                success: true,
+                created,
+                clubId: targetClubId,
+                memberId: 'system',
+                assignmentStatus: 'system_intentional',
+                amount: signedAmount,
+                txId,
+            });
+            return;
+        }
+
+        // 3. Resolve Member inside Club (per KP-Token oder PayPal-Name/E-Mail/Name-Fallback)
+        let matchedMemberId: string | null = null;
+        let matchedMemberName = '';
         const membersSnap = await db.collection('clubs').doc(targetClubId).collection('members').get();
         if (tokenMatch) {
             const userShort = tokenMatch[2].toUpperCase();
@@ -926,54 +989,100 @@ export const inboundPaymentWebhook = onRequest({ cors: true, timeoutSeconds: 60 
                 }
             }
         }
-        if (matchedMemberId === 'system') {
-            const noteLower = rawNote.toLowerCase();
+        if (!matchedMemberId) {
+            const searchHaystack = `${rawCounterparty} ${combinedText}`.toLowerCase();
+            for (const mDoc of membersSnap.docs) {
+                const pName = String(mDoc.data().paypalName || '').trim();
+                const pEmail = String(mDoc.data().paypalEmail || mDoc.data().email || '').trim().toLowerCase();
+                if (pName.length >= 3 && searchHaystack.includes(pName.toLowerCase())) {
+                    matchedMemberId = mDoc.id;
+                    matchedMemberName = mDoc.data().name || pName;
+                    break;
+                }
+                if (pEmail && pEmail.includes('@') && searchHaystack.includes(pEmail)) {
+                    matchedMemberId = mDoc.id;
+                    matchedMemberName = mDoc.data().name || pEmail;
+                    break;
+                }
+            }
+        }
+        if (!matchedMemberId) {
+            const searchHaystack = `${rawCounterparty} ${combinedText}`.toLowerCase();
             for (const mDoc of membersSnap.docs) {
                 const mName = String(mDoc.data().name || '').trim();
-                const pName = String(mDoc.data().paypalName || '').trim();
-                if ((pName && noteLower.includes(pName.toLowerCase())) || (mName.length >= 3 && noteLower.includes(mName.toLowerCase()))) {
+                if (mName.length >= 3 && searchHaystack.includes(mName.toLowerCase())) {
                     matchedMemberId = mDoc.id;
-                    matchedMemberName = mName || mDoc.id;
+                    matchedMemberName = mName;
                     break;
                 }
             }
         }
 
-        if (matchedMemberId === 'system' && !tokenMatch) {
-            res.status(202).json({
-                received: true,
+        // 4. Unmatched external payment -> Quarantine (needsReview: true) instead of silently dropping!
+        if (!matchedMemberId) {
+            const label = isWithdrawal ? 'Unzugeordnete Auszahlung' : 'Unzugeordnete Einzahlung';
+            const description = `${label} via Webhook (${rawCounterparty || 'unbekannt'})`;
+            const created = await createLedgerEntry(
+                db,
+                'system',
+                signedAmount,
+                ledgerType,
+                description,
+                txId,
+                undefined,
+                txDateIso,
+                targetClubId,
+                {
+                    assignmentStatus: 'unassigned_review',
+                    needsReview: true,
+                    rawCounterparty: rawCounterparty || 'unbekannt',
+                    rawNote: subjectStr || rawNote.slice(0, 120),
+                    source: 'webhook',
+                }
+            );
+            res.status(200).json({
+                success: true,
+                created,
                 matched: false,
-                message: 'No KP-[CLUB]-[USER]-[HASH] token or matching member name found in payload.'
+                needsReview: true,
+                clubId: targetClubId,
+                memberId: 'system',
+                amount: signedAmount,
+                txId,
             });
             return;
         }
 
-        if (!rawAmount || isNaN(rawAmount) || rawAmount <= 0) {
-            res.status(400).json({ error: 'Invalid positive payment amount required.' });
-            return;
-        }
-
+        const dirLabel = isWithdrawal ? 'Auszahlung an' : 'Einzahlung von';
         const description = tokenMatch
-            ? `Smart-Pay Einzahlung von ${matchedMemberName} (${tokenMatch[0]})`
-            : `Webhook-Einzahlung von ${matchedMemberName}`;
+            ? `Smart-Pay ${dirLabel} ${matchedMemberName} (${tokenMatch[0]})`
+            : `Webhook-${dirLabel} ${matchedMemberName}`;
         const created = await createLedgerEntry(
             db,
             matchedMemberId,
-            rawAmount,
-            'paypal_deposit',
+            signedAmount,
+            ledgerType,
             description,
             txId,
             undefined,
             txDateIso,
-            targetClubId
+            targetClubId,
+            {
+                assignmentStatus: 'matched',
+                needsReview: false,
+                rawCounterparty: rawCounterparty || matchedMemberName,
+                rawNote: subjectStr || (tokenMatch ? tokenMatch[0] : undefined),
+                source: 'webhook',
+            }
         );
 
         res.status(200).json({
             success: true,
             created,
+            matched: true,
             clubId: targetClubId,
             memberId: matchedMemberId,
-            amount: rawAmount,
+            amount: signedAmount,
             txId,
             token: tokenMatch ? tokenMatch[0] : null
         });
@@ -997,6 +1106,8 @@ export const joinClubByInvite = onCall(async (request) => {
     const uid = request.auth.uid;
     const rawCode = typeof request.data?.code === 'string' ? request.data.code.trim().toUpperCase() : '';
     const displayName = typeof request.data?.displayName === 'string' ? request.data.displayName.trim() : '';
+    const paypalName = typeof request.data?.paypalName === 'string' ? request.data.paypalName.trim() : '';
+    const paypalEmail = typeof request.data?.paypalEmail === 'string' ? request.data.paypalEmail.trim().toLowerCase() : '';
 
     if (!rawCode) {
         throw new HttpsError('invalid-argument', 'Ungültiger Einladungscode.');
@@ -1025,7 +1136,17 @@ export const joinClubByInvite = onCall(async (request) => {
     if (!clubSnap.exists) {
         throw new HttpsError('not-found', 'Der zugehörige Verein wurde nicht gefunden.');
     }
-    const clubName = (clubSnap.data()?.name as string) || invite.clubName || clubId;
+    const clubData = clubSnap.data() || {};
+    const clubName = (clubData.name as string) || invite.clubName || clubId;
+    const syncMode = clubData.paymentConfig?.paymentSyncMode || (clubId === 'club_original' ? 'imap_legacy' : 'manual_confirm');
+    const requiresPaypalName = syncMode === 'imap_legacy' || syncMode === 'auto_webhook';
+
+    if (requiresPaypalName && paypalName.length < 2) {
+        throw new HttpsError(
+            'invalid-argument',
+            'Dieser Verein nutzt den automatischen PayPal-Abgleich. Bitte gib deinen exakten PayPal-Namen (Vor- und Nachname) an.'
+        );
+    }
 
     const memberRef = clubRef.collection('members').doc(uid);
     const userRef = db.collection('users').doc(uid);
@@ -1040,7 +1161,7 @@ export const joinClubByInvite = onCall(async (request) => {
             'Neues Mitglied';
 
         if (!memberSnap.exists) {
-            const memberPayload = {
+            const memberPayload: Record<string, any> = {
                 name: resolvedName,
                 email: request.auth!.token?.email || '',
                 role: 'Mitglied',
@@ -1050,8 +1171,22 @@ export const joinClubByInvite = onCall(async (request) => {
                 joinYear: new Date().getFullYear(),
                 joinedAt: admin.firestore.FieldValue.serverTimestamp(),
             };
+            if (paypalName) memberPayload.paypalName = paypalName;
+            if (paypalEmail) memberPayload.paypalEmail = paypalEmail;
+
             tx.set(memberRef, memberPayload);
+            if (clubId === 'club_original') {
+                tx.set(db.collection('members').doc(uid), memberPayload, { merge: true });
+            }
             tx.update(inviteRef, { usedCount: admin.firestore.FieldValue.increment(1) });
+        } else if (paypalName || paypalEmail) {
+            const patch: Record<string, any> = {};
+            if (paypalName) patch.paypalName = paypalName;
+            if (paypalEmail) patch.paypalEmail = paypalEmail;
+            tx.set(memberRef, patch, { merge: true });
+            if (clubId === 'club_original') {
+                tx.set(db.collection('members').doc(uid), patch, { merge: true });
+            }
         }
 
         if (userSnap.exists) {
@@ -1156,6 +1291,7 @@ export const createClub = onCall(async (request) => {
         : '#578d8e';
 
     const displayNameInput = typeof request.data?.displayName === 'string' ? request.data.displayName.trim() : '';
+    const founderPaypalName = typeof request.data?.paypalName === 'string' ? request.data.paypalName.trim() : '';
     const resolvedMemberName =
         displayNameInput ||
         (request.auth.token?.name as string) ||
@@ -1234,6 +1370,7 @@ export const createClub = onCall(async (request) => {
             id: uid,
             name: resolvedMemberName,
             email: request.auth!.token?.email || '',
+            ...(founderPaypalName ? { paypalName: founderPaypalName } : {}),
             role: 'Admin',
             roles: ['Admin'],
             isAdmin: true,

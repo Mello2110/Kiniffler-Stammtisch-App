@@ -33,6 +33,7 @@ interface CreateClubParams {
     name: string;
     slug?: string;
     displayName?: string;
+    paypalName?: string;
     foundingYear?: number;
     primaryColor?: string;
     accentColor?: string;

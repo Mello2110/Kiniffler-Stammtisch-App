@@ -23,6 +23,17 @@ service cloud.firestore {
         get(/databases/$(database)/documents/clubs/$(clubId)/members/$(request.auth.uid)).data.isAdmin == true;
     }
 
+    // Prüft, ob der eingeloggte User Admin oder Kassenwart in diesem Club ist
+    function isClubFinanceManager(clubId) {
+      let m = get(/databases/$(database)/documents/clubs/$(clubId)/members/$(request.auth.uid)).data;
+      return isClubMember(clubId) && (
+        m.isAdmin == true ||
+        m.role == 'Admin' ||
+        m.role == 'Kassenwart' ||
+        (m.roles is list && ('Admin' in m.roles || 'Kassenwart' in m.roles))
+      );
+    }
+
     // Rückwärtskompatible Prüfung für den Original-Stammtisch (Root-Collections)
     function isLegacyStammtischMember() {
       return isSignedIn() && (
@@ -77,9 +88,18 @@ service cloud.firestore {
         allow delete: if (isClubAdmin(clubId) || (isClubMember(clubId) && request.auth.uid == memberId)) && resource.data.isAdmin != true;
       }
 
+      // Gemeldete Einzahlungen: Mitglieder dürfen eigene Meldungen erstellen, aber nur Admin/Kassenwart darf sie freigeben oder ablehnen
+      match /pending_deposits/{depositId} {
+        allow read: if isClubMember(clubId);
+        allow create: if isClubMember(clubId) &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.status == 'pending';
+        allow update, delete: if isClubFinanceManager(clubId);
+      }
+
       // Alle fachlichen Subcollections des Clubs (kniffelSheets, gameSessions, penalties, ledger_entries, etc.)
       match /{subcollection}/{docId} {
-        allow read, write: if isClubMember(clubId);
+        allow read, write: if isClubMember(clubId) && subcollection != 'pending_deposits';
       }
 
       // Tiefere Subcollections innerhalb eines Clubs (z.B. set_events/{id}/rsvps, customizations/{page}/headers)

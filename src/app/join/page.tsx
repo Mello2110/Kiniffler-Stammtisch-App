@@ -44,6 +44,7 @@ export default function JoinClubPage() {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [displayName, setDisplayName] = useState("");
+    const [paypalName, setPaypalName] = useState("");
     const [isJoining, setIsJoining] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [resetMessage, setResetMessage] = useState<string | null>(null);
@@ -97,13 +98,21 @@ export default function JoinClubPage() {
         invite.maxUses > 0 &&
         (invite.usedCount || 0) >= invite.maxUses;
     const isValid = !!invite && invite.active && !isExpired && !isLimitReached;
+    const requiresPaypalName = Boolean(invite?.requirePaypalName || invite?.clubId === "club_original");
 
     const executeJoin = async (resolvedName: string) => {
-        const fn = httpsCallable<{ code: string; displayName: string }, { clubId: string; clubName: string }>(
-            functions,
-            "joinClubByInvite"
-        );
-        const res = await fn({ code, displayName: resolvedName.trim() });
+        if (requiresPaypalName && paypalName.trim().length < 2) {
+            throw new Error("Dieser Verein nutzt automatischen PayPal-Abgleich. Bitte gib deinen exakten PayPal-Namen (Vor- und Nachname) an.");
+        }
+        const fn = httpsCallable<
+            { code: string; displayName: string; paypalName?: string },
+            { clubId: string; clubName: string }
+        >(functions, "joinClubByInvite");
+        const res = await fn({
+            code,
+            displayName: resolvedName.trim(),
+            paypalName: paypalName.trim() || undefined,
+        });
         setJoinedClubName(res.data.clubName);
         confirmMembership();
         refreshMembership().catch(() => {});
@@ -324,6 +333,26 @@ export default function JoinClubPage() {
                                         </div>
                                     )}
 
+                                    <div className="space-y-1">
+                                        <input
+                                            type="text"
+                                            required={requiresPaypalName}
+                                            value={paypalName}
+                                            onChange={(e) => setPaypalName(e.target.value)}
+                                            placeholder={
+                                                requiresPaypalName
+                                                    ? "PayPal-Name (Pflicht, z.B. Max Mustermann) *"
+                                                    : "PayPal-Name (optional, z.B. Max Mustermann)"
+                                            }
+                                            className="w-full px-3.5 py-2.5 text-sm"
+                                        />
+                                        <p className="text-[11px] text-muted-foreground">
+                                            {requiresPaypalName
+                                                ? "Exakter Vor- & Nachname wie bei PayPal — erforderlich für automatische Kassen-Zuordnung."
+                                                : "Empfohlen für automatische PayPal-Zuordnung bei Ein- & Auszahlungen."}
+                                        </p>
+                                    </div>
+
                                     <div className="relative">
                                         <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                                         <input
@@ -440,10 +469,28 @@ export default function JoinClubPage() {
                                         className="w-full mt-1"
                                     />
                                 </div>
+                                <div>
+                                    <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                        PayPal-Name {requiresPaypalName ? "*" : "(optional)"}
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required={requiresPaypalName}
+                                        value={paypalName}
+                                        onChange={(e) => setPaypalName(e.target.value)}
+                                        placeholder="Exakter Vor- & Nachname wie bei PayPal"
+                                        className="w-full mt-1"
+                                    />
+                                    <p className="text-[11px] text-muted-foreground mt-1">
+                                        {requiresPaypalName
+                                            ? "Erforderlich, damit deine PayPal-Ein- und Auszahlungen automatisch richtig verbucht werden."
+                                            : "Empfohlen, falls euer Verein automatischen PayPal-Abgleich nutzt."}
+                                    </p>
+                                </div>
                                 <button
                                     type="button"
                                     onClick={handleJoin}
-                                    disabled={isJoining || !displayName.trim()}
+                                    disabled={isJoining || !displayName.trim() || (requiresPaypalName && paypalName.trim().length < 2)}
                                     className="w-full py-3.5 px-5 rounded-xl bg-primary text-primary-foreground font-bold text-sm flex items-center justify-center gap-2 shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
                                 >
                                     {isJoining ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}

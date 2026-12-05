@@ -30,7 +30,22 @@ export function ExpensesTable({ onEdit, canManage, members }: ExpensesTableProps
     const [desc, setDesc] = useState("");
     const [amount, setAmount] = useState("");
     const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-    const [selectedMemberId, setSelectedMemberId] = useState("");
+    const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
+    const [isSaving, setIsSaving] = useState(false);
+
+    const toggleMemberSelection = (id: string) => {
+        setSelectedMemberIds((prev) =>
+            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+        );
+    };
+
+    const selectAllMembers = () => {
+        setSelectedMemberIds(members.map((m) => m.id));
+    };
+
+    const clearSelectedMembers = () => {
+        setSelectedMemberIds([]);
+    };
 
     // --- Search and Filter State ---
     const [filter, setFilter] = useState("");
@@ -76,61 +91,67 @@ export function ExpensesTable({ onEdit, canManage, members }: ExpensesTableProps
     // ============================================
     const handleAdd = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!desc || !amount || !selectedMemberId) return;
-
-        const member = members.find(m => m.id === selectedMemberId);
-        if (!member) return;
+        if (!desc || !amount || selectedMemberIds.length === 0 || isSaving) return;
 
         const parsedAmount = parseFloat(amount);
+        if (isNaN(parsedAmount) || parsedAmount <= 0) return;
 
+        const targetMembers = members.filter((m) => selectedMemberIds.includes(m.id));
+        if (targetMembers.length === 0) return;
+
+        setIsSaving(true);
         try {
-            const expensePayload = {
-                description: desc,
-                amount: parsedAmount,
-                date,
-                memberId: selectedMemberId,
-                memberName: member.name,
-                createdAt: serverTimestamp()
-            };
-            // 1. Create expense record in club-scoped collection
-            const expenseRef = await addDoc(clubCollection("expenses"), expensePayload);
+            for (const member of targetMembers) {
+                const expensePayload = {
+                    description: desc.trim(),
+                    amount: parsedAmount,
+                    date,
+                    memberId: member.id,
+                    memberName: member.name,
+                    createdAt: serverTimestamp()
+                };
+                // 1. Create expense record in club-scoped collection
+                const expenseRef = await addDoc(clubCollection("expenses"), expensePayload);
 
-            const memberLedgerPayload = {
-                userId: selectedMemberId,
-                amount: parsedAmount,
-                type: "expense",
-                description: `Ausgabe: ${desc}`,
-                date,
-                createdAt: serverTimestamp(),
-                linkedDocId: expenseRef.id,
-            };
-            // 2. Positive ledger entry for the member
-            await addDoc(clubCollection("ledger_entries"), memberLedgerPayload);
+                const memberLedgerPayload = {
+                    userId: member.id,
+                    amount: parsedAmount,
+                    type: "expense",
+                    description: `Ausgabe: ${desc.trim()}`,
+                    date,
+                    createdAt: serverTimestamp(),
+                    linkedDocId: expenseRef.id,
+                };
+                // 2. Positive ledger entry for the member
+                await addDoc(clubCollection("ledger_entries"), memberLedgerPayload);
 
-            const sysLedgerPayload = {
-                userId: "system",
-                amount: -parsedAmount,
-                type: "expense",
-                description: `Kassenabgang: ${desc} (${member.name})`,
-                date,
-                createdAt: serverTimestamp(),
-                linkedDocId: expenseRef.id,
-            };
-            // 3. Negative ledger entry for system
-            await addDoc(clubCollection("ledger_entries"), sysLedgerPayload);
+                const sysLedgerPayload = {
+                    userId: "system",
+                    amount: -parsedAmount,
+                    type: "expense",
+                    description: `Kassenabgang: ${desc.trim()} (${member.name})`,
+                    date,
+                    createdAt: serverTimestamp(),
+                    linkedDocId: expenseRef.id,
+                };
+                // 3. Negative ledger entry for system
+                await addDoc(clubCollection("ledger_entries"), sysLedgerPayload);
 
-            if (clubId === "club_original") {
-                await setDoc(doc(db, "expenses", expenseRef.id), expensePayload).catch(() => {});
-                await addDoc(collection(db, "ledger_entries"), memberLedgerPayload).catch(() => {});
-                await addDoc(collection(db, "ledger_entries"), sysLedgerPayload).catch(() => {});
+                if (clubId === "club_original") {
+                    await setDoc(doc(db, "expenses", expenseRef.id), expensePayload).catch(() => {});
+                    await addDoc(collection(db, "ledger_entries"), memberLedgerPayload).catch(() => {});
+                    await addDoc(collection(db, "ledger_entries"), sysLedgerPayload).catch(() => {});
+                }
             }
 
             setDesc("");
             setAmount("");
-            setSelectedMemberId("");
+            setSelectedMemberIds([]);
             setIsAdding(false);
         } catch (error) {
             console.error("Error adding expense:", error);
+        } finally {
+            setIsSaving(false);
         }
     };
 
@@ -210,61 +231,103 @@ export function ExpensesTable({ onEdit, canManage, members }: ExpensesTableProps
 
             {/* Add Form */}
             {isAdding && (
-                <form onSubmit={handleAdd} className="space-y-3 p-4 bg-muted/30 rounded-lg border">
-                    {/* Row 1: Member select */}
-                    <div className="space-y-1">
-                        <label className="text-xs font-medium">Member *</label>
-                        <select
-                            value={selectedMemberId}
-                            onChange={e => setSelectedMemberId(e.target.value)}
-                            className="w-full text-sm p-2 rounded-md border bg-background"
-                            required
-                        >
-                            <option value="" disabled>Select a member...</option>
-                            {members.map(m => (
-                                <option key={m.id} value={m.id}>{m.name}</option>
-                            ))}
-                        </select>
+                <form onSubmit={handleAdd} className="space-y-4 p-4 bg-muted/30 rounded-xl border">
+                    {/* Row 1: Member multi-select */}
+                    <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                Mitglied(er) auswählen * ({selectedMemberIds.length}/{members.length})
+                            </label>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={selectAllMembers}
+                                    className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                                >
+                                    Alle auswählen
+                                </button>
+                                {selectedMemberIds.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={clearSelectedMembers}
+                                        className="text-[11px] font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
+                                    >
+                                        Leeren
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                            {members.map((m) => {
+                                const isSelected = selectedMemberIds.includes(m.id);
+                                return (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => toggleMemberSelection(m.id)}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                                            isSelected
+                                                ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                                                : "bg-background border-border text-muted-foreground hover:text-foreground hover:border-primary/40"
+                                        }`}
+                                    >
+                                        {m.name}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {selectedMemberIds.length > 1 && parseFloat(amount) > 0 && (
+                            <p className="text-[11px] text-primary font-medium">
+                                Sammelbuchung: {selectedMemberIds.length} Mitglieder × €{parseFloat(amount).toFixed(2)} ={" "}
+                                <strong>€{(selectedMemberIds.length * parseFloat(amount)).toFixed(2)} gesamt</strong> (jeweils als Guthaben gutgeschrieben)
+                            </p>
+                        )}
                     </div>
                     {/* Row 2: Description, Amount, Date, Save */}
-                    <div className="flex gap-2 items-end">
-                        <div className="flex-1 space-y-1">
-                            <label className="text-xs font-medium">Description</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                        <div className="sm:col-span-5 space-y-1">
+                            <label className="text-xs font-medium">Beschreibung</label>
                             <input
                                 value={desc}
                                 onChange={e => setDesc(e.target.value)}
-                                className="w-full text-sm p-2 rounded-md border bg-background"
-                                placeholder="Beer, Snacks..."
+                                className="w-full min-h-[44px] text-sm px-3 py-2 rounded-md border bg-background"
+                                placeholder="z.B. Wichtel Trikotzuschuss, Bier, Snacks..."
                                 required
                                 autoFocus
                             />
                         </div>
-                        <div className="w-24 space-y-1">
-                            <label className="text-xs font-medium">Amount (€)</label>
+                        <div className="sm:col-span-2 space-y-1">
+                            <label className="text-xs font-medium">Betrag / Pers. (€)</label>
                             <input
                                 type="number"
                                 step="0.01"
-                                min="0"
+                                min="0.01"
                                 value={amount}
                                 onChange={e => setAmount(e.target.value)}
-                                className="w-full text-sm p-2 rounded-md border bg-background"
-                                placeholder="0.00"
+                                className="w-full min-h-[44px] text-sm px-3 py-2 rounded-md border bg-background"
+                                placeholder="50.00"
                                 required
                             />
                         </div>
-                        <div className="w-32 space-y-1">
-                            <label className="text-xs font-medium">Date</label>
+                        <div className="sm:col-span-3 space-y-1">
+                            <label className="text-xs font-medium">Datum</label>
                             <input
                                 type="date"
                                 value={date}
                                 onChange={e => setDate(e.target.value)}
-                                className="w-full text-sm p-2 rounded-md border bg-background"
+                                className="w-full min-h-[44px] text-sm px-3 py-2 rounded-md border bg-background"
                                 required
                             />
                         </div>
-                        <button type="submit" className="h-[38px] px-4 bg-primary text-primary-foreground text-sm font-medium rounded-md hover:bg-primary/90">
-                            Save
-                        </button>
+                        <div className="sm:col-span-2">
+                            <button
+                                type="submit"
+                                disabled={isSaving || selectedMemberIds.length === 0}
+                                className="w-full min-h-[44px] px-4 bg-primary text-primary-foreground text-sm font-medium rounded-md hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                            >
+                                {isSaving ? "Buche..." : selectedMemberIds.length > 1 ? `${selectedMemberIds.length}× Buchen` : "Speichern"}
+                            </button>
+                        </div>
                     </div>
                 </form>
             )}

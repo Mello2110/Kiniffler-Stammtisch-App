@@ -1,13 +1,18 @@
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import * as admin from 'firebase-admin';
-import { findMemberIdByEmail, findMemberIdByName, findMemberIdByPayPalName } from './categorization';
+import {
+    findMemberIdByEmail,
+    findMemberIdByName,
+    findMemberIdByPayPalName,
+    hasSystemKasseTag
+} from './categorization';
 import { createLedgerEntry } from './ledgerService';
 
 const IMAP_HOST = 'imap.mail.me.com';
 const IMAP_PORT = 993;
 
-interface ExtractedData {
+export interface ExtractedData {
     amount: number;
     transactionId: string;
     isDeposit: boolean;
@@ -18,18 +23,40 @@ interface ExtractedData {
 /**
  * Extracts all email addresses found in a text
  */
-function extractEmails(text: string): string[] {
+export function extractEmails(text: string): string[] {
     const emailRegex = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
     return [...new Set(text.match(emailRegex) || [])];
+}
+
+function extractFirstExternalEmail(text: string): string | null {
+    const allEmails = extractEmails(text);
+    const external = allEmails.find(e => {
+        const lower = e.toLowerCase();
+        return !lower.includes('@paypal') && !lower.includes('@intl.paypal') && !lower.includes('noreply') && !lower.includes('service@');
+    });
+    return external || null;
 }
 
 /**
  * Parses the plain text body of a PayPal email to extract relevant data.
  */
-function parsePayPalEmail(text: string, subject: string): ExtractedData | null {
+export function parsePayPalEmail(text: string, subject: string): ExtractedData | null {
     const lowerSubject = subject.toLowerCase();
-    const isDeposit = lowerSubject.includes('erhalten') || lowerSubject.includes('received') || lowerSubject.includes('payment received');
-    const isWithdrawal = lowerSubject.includes('gesendet') || lowerSubject.includes('sent') || lowerSubject.includes('you sent');
+    const isDeposit =
+        lowerSubject.includes('erhalten') ||
+        lowerSubject.includes('received') ||
+        lowerSubject.includes('payment received') ||
+        lowerSubject.includes('hat dir') ||
+        lowerSubject.includes('hat ihnen');
+    const isWithdrawal =
+        !isDeposit && (
+            lowerSubject.includes('gesendet') ||
+            lowerSubject.includes('sent') ||
+            lowerSubject.includes('you sent') ||
+            lowerSubject.includes('zahlung an') ||
+            lowerSubject.includes('beleg für deine zahlung') ||
+            lowerSubject.includes('beleg für ihre zahlung')
+        );
 
     console.log(`Email subject: "${subject}" | isDeposit: ${isDeposit} | isWithdrawal: ${isWithdrawal}`);
 
@@ -55,41 +82,51 @@ function parsePayPalEmail(text: string, subject: string): ExtractedData | null {
         amount = parseFloat(amountMatch[1].replace(/\./g, '').replace(',', '.'));
     }
 
-    // Extract sender name/email — try multiple patterns
+    // Extract sender/recipient name or email — try multiple patterns
     let nameOrEmail = '';
     if (isDeposit) {
         const nameMatch =
-            text.match(/([^\n(]+?)\s+hat\s+dir\s+[0-9]+[.,][0-9]{2}\s*€\s*gesendet/i) ||
-            text.match(/([A-Za-zäöüÄÖÜß\s]+)\s+hat\s+dir/i) || // Fallback: "Marcel Müller hat dir ..."
-            text.match(/von\s+([^\n(]+?)\s+\([\w.@]+\)\s+erhalten/i) ||
+            text.match(/([^\n(]+?)\s+hat\s+dir\s+[0-9]+[.,][0-9]{2}\s*(?:€|EUR)\s*gesendet/i) ||
+            text.match(/([A-Za-zäöüÄÖÜß\s.-]+?)\s+hat\s+dir/i) || // Fallback: "Marcel Müller hat dir ..."
+            text.match(/von\s+([^\n(]+?)\s+\([\w.@+-]+\)\s+erhalten/i) ||
             text.match(/von\s+([^\n]+?)\s+erhalten/i) ||
             text.match(/from\s+([^\n]+?)\s+received/i) ||
             text.match(/Zahlung\s+von\s+([^\n(]+?)(?:\s*\(|$)/im) ||
-            text.match(/(?:Zahlung\s+erhalten\s+von|Payment\s+received\s+from)\s*([A-Za-zäöüÄÖÜß0-9\s]+)/i);
+            text.match(/(?:Zahlung\s+erhalten\s+von|Payment\s+received\s+from)\s*([A-Za-zäöüÄÖÜß0-9\s.-]+)/i);
+        if (nameMatch) nameOrEmail = nameMatch[1].trim();
+    } else {
+        // Outgoing PayPal payments (withdrawals / payouts to members)
+        const nameMatch =
+            text.match(/an\s+([^\n(]+?)\s+\([\w.@+-]+\)\s+gesendet/i) ||
+            text.match(/an\s+([^\n.,(]+?)\s+gesendet/i) ||
+            text.match(/gesendet\s+an\s+([^\n.,(]+?)(?:\s*\(|\s+am\b|\s+Transaktions|\n|$)/i) ||
+            text.match(/Zahlung\s+an\s+([^\n.,(]+?)(?:\s*\(|\s+gesendet|\s+über|\n|$)/i) ||
+            text.match(/Empfänger[:\s]+([^\n(]+?)(?:\s*\(|\n|$)/i) ||
+            text.match(/to\s+([^\n(]+?)\s+\([\w.@+-]+\)\s+sent/i) ||
+            text.match(/sent\s+(?:a\s+payment\s+of\s+[^\n]+?\s+)?to\s+([^\n.,(]+?)(?:\s*\(|\n|$)/i) ||
+            text.match(/to\s+([^\n.,(]+?)\s+sent/i);
         if (nameMatch) nameOrEmail = nameMatch[1].trim();
 
-        // If name not found or empty, try extracting email address from body
+        // Also check subject as fallback if body didn't contain a clear recipient name
         if (!nameOrEmail || nameOrEmail.length < 2) {
-            const allEmails = extractEmails(text);
-            // Filter out PayPal's own emails
-            const senderEmail = allEmails.find(e =>
-                !e.includes('@paypal') && !e.includes('@intl.paypal') && !e.includes('noreply')
-            );
-            if (senderEmail) {
-                nameOrEmail = senderEmail;
-                console.log(`Fallback: extracted email from body: ${senderEmail}`);
-            }
+            const subjMatch =
+                subject.match(/an\s+([^\n.,(]+?)\s+gesendet/i) ||
+                subject.match(/Zahlung\s+an\s+([^\n.,(]+?)(?:\s*$)/i) ||
+                subject.match(/to\s+([^\n.,(]+?)(?:\s*$)/i);
+            if (subjMatch) nameOrEmail = subjMatch[1].trim();
         }
-    } else {
-        const nameMatch =
-            text.match(/an\s+([^\n(]+?)\s+\([\w.@]+\)\s+gesendet/i) ||
-            text.match(/an\s+([^\n]+?)\s+gesendet/i) ||
-            text.match(/to\s+([^\n]+?)\s+sent/i);
-        if (nameMatch) nameOrEmail = nameMatch[1].trim();
+    }
+
+    // Fallback for BOTH deposits and withdrawals: extract non-PayPal email address from body
+    if (!nameOrEmail || nameOrEmail.length < 2) {
+        const externalEmail = extractFirstExternalEmail(text);
+        if (externalEmail) {
+            nameOrEmail = externalEmail;
+            console.log(`Fallback: extracted email from body: ${externalEmail}`);
+        }
     }
 
     console.log(`Parsed: amount=${amount}, txId=${transactionId}, nameOrEmail="${nameOrEmail}"`);
-    console.log(`All emails in body: ${extractEmails(text).join(', ')}`);
 
     if (!amount) {
         console.error('Could not parse amount from PayPal email. Full text preview:', text.substring(0, 300));
@@ -252,7 +289,15 @@ export async function processPayPalEmails(db: admin.firestore.Firestore) {
 
                 // Only process payment notifications
                 const lowerSubject = subject.toLowerCase();
-                if (!lowerSubject.includes('zahlung') && !lowerSubject.includes('payment') && !lowerSubject.includes('gesendet') && !lowerSubject.includes('erhalten')) {
+                if (
+                    !lowerSubject.includes('zahlung') &&
+                    !lowerSubject.includes('payment') &&
+                    !lowerSubject.includes('gesendet') &&
+                    !lowerSubject.includes('erhalten') &&
+                    !lowerSubject.includes('sent') &&
+                    !lowerSubject.includes('received') &&
+                    !lowerSubject.includes('hat dir')
+                ) {
                     console.log(`Skipping non-payment [UID ${currentUid}]: "${subject}"`);
                     continue;
                 }
@@ -282,56 +327,51 @@ export async function processPayPalEmails(db: admin.firestore.Firestore) {
                 console.log(`Final nameOrEmail: "${nameOrEmail}"`);
 
                 // Some PayPal emails omit the custom note from the plain text fallback.
-                // We should also search the raw HTML just in case.
+                // We also inspect the raw HTML for explicit tags (#KASSE / KP-Token).
                 const htmlContent = (parsedEmail.html === true ? '' : (parsedEmail.html || '')).toString();
-                
-                const isKasse = /kasse/i.test(text) || /kasse/i.test(subject) || /kasse/i.test(htmlContent);
+                const combinedContent = `${text} ${subject} ${htmlContent}`;
 
-                if (isKasse) {
-                    console.log(`'Kasse' keyword found in email. Booking as system deposit instead of personal member balance.`);
+                // Explicit opt-in tag (#KASSE or KASSE:) for account-independent treasury bookings.
+                // Normal words like "Auszahlung" or "Stammtischkasse" no longer hijack member bookings.
+                if (hasSystemKasseTag(combinedContent)) {
+                    console.log(`'#KASSE' tag found in email. Booking as intentional system entry (member balance untouched).`);
                     const finalAmount = data.isDeposit ? data.amount : -data.amount;
                     const type = data.isDeposit ? 'paypal_deposit' : 'paypal_withdrawal';
-                    const description = `Manuelle Kassen-Einzahlung via PayPal (${nameOrEmail})`;
-                    
-                    // Use 'system' as memberId so it's not tied to any real user
-                    const success = await createLedgerEntry(db, 'system', finalAmount, type, description, data.transactionId, undefined, emailDateIso);
-                    
-                    if (success) {
-                        processedCount++;
-                        console.log(`✓ Ledger entry (System/Kasse): ${finalAmount}€ (txId: ${data.transactionId})`);
-                    } else {
-                        console.log(`Skip (already processed): txId ${data.transactionId}`);
-                    }
-                    continue; // Skip the personal member lookup
-                }
+                    const label = data.isDeposit ? 'Kassen-Einzahlung (#KASSE)' : 'Kassen-Auszahlung (#KASSE)';
+                    const description = `${label} via PayPal (${nameOrEmail || 'System'})`;
 
-                // 'Auszahlung' keyword: a group payout to a member that should NOT touch their personal balance.
-                // The cash register (Kasse) pays out, so the amount is deducted from the system ledger
-                // but the member's individual app balance remains unchanged.
-                const isAuszahlung = /auszahlung/i.test(text) || /auszahlung/i.test(subject) || /auszahlung/i.test(htmlContent);
-
-                if (isAuszahlung) {
-                    console.log(`'Auszahlung' keyword found. Booking as system withdrawal — member balance untouched.`);
-                    // Auszahlungen are always withdrawals from the Kasse (outgoing)
-                    const finalAmount = data.isDeposit ? data.amount : -data.amount;
-                    const type = 'paypal_withdrawal';
-                    const description = `Stammtisch Auszahlung via PayPal (${nameOrEmail})`;
-
-                    const success = await createLedgerEntry(db, 'system', finalAmount, type, description, data.transactionId, undefined, emailDateIso);
+                    const success = await createLedgerEntry(
+                        db,
+                        'system',
+                        finalAmount,
+                        type,
+                        description,
+                        data.transactionId,
+                        undefined,
+                        emailDateIso,
+                        'club_original',
+                        {
+                            assignmentStatus: 'system_intentional',
+                            needsReview: false,
+                            rawCounterparty: nameOrEmail || undefined,
+                            rawNote: subject,
+                            source: 'imap',
+                        }
+                    );
 
                     if (success) {
                         processedCount++;
-                        console.log(`✓ Ledger entry (System/Auszahlung): ${finalAmount}€ → ${nameOrEmail} (txId: ${data.transactionId})`);
+                        console.log(`✓ Ledger entry (System/#KASSE): ${finalAmount}€ (txId: ${data.transactionId})`);
                     } else {
                         console.log(`Skip (already processed): txId ${data.transactionId}`);
                     }
-                    continue; // Skip the personal member lookup
+                    continue;
                 }
 
                 // --- PHASE 5: SMART TOKEN MATCHING (KP-[CLUB]-[USERSHORT]-[HASH4]) ---
                 let memberId: string | null = null;
                 let targetClubId = 'club_original';
-                const tokenMatch = (text + ' ' + subject + ' ' + htmlContent).match(/\bKP-([A-Z0-9]{2,12})-([A-Z0-9]{4,8})-([A-F0-9]{4})\b/i);
+                const tokenMatch = combinedContent.match(/\bKP-([A-Z0-9]{2,12})-([A-Z0-9]{4,8})-([A-F0-9]{4})\b/i);
 
                 if (tokenMatch) {
                     const clubPrefix = tokenMatch[1].toUpperCase();
@@ -359,27 +399,43 @@ export async function processPayPalEmails(db: admin.firestore.Firestore) {
                     }
                 }
 
-                // Match member: PayPal display name first (primary), then email/name fallback
-                if (!memberId) memberId = await findMemberIdByPayPalName(db, nameOrEmail);
-                if (!memberId) memberId = await findMemberIdByEmail(db, nameOrEmail);
-                if (!memberId) memberId = await findMemberIdByName(db, nameOrEmail);
+                // Match member in targetClubId: PayPal display name first (primary), then email/name fallback
+                if (!memberId) memberId = await findMemberIdByPayPalName(db, nameOrEmail, targetClubId);
+                if (!memberId) memberId = await findMemberIdByEmail(db, nameOrEmail, targetClubId);
+                if (!memberId) memberId = await findMemberIdByName(db, nameOrEmail, targetClubId);
 
                 if (!memberId) {
-                    // No member matched — book as a system entry so the cash balance stays accurate.
-                    // This covers external payments (e.g. food orders via PayPal) where the recipient
-                    // is not a club member. Nothing is lost; the transaction is fully visible in the
-                    // transaction history with 'Kasse / System' as the participant.
-                    console.warn(`No member found for: "${nameOrEmail}" — booking as system entry instead.`);
+                    // Quarantine: book to 'system' so real PayPal cash balance stays exact,
+                    // while flagging needsReview=true so the treasurer can assign it to a member
+                    // or confirm it as an intentional system entry in 1 click.
+                    console.warn(`No member found for: "${nameOrEmail}" — quarantining as unassigned_review.`);
                     const finalAmount = data.isDeposit ? data.amount : -data.amount;
                     const type = data.isDeposit ? 'paypal_deposit' : 'paypal_withdrawal';
-                    const label = data.isDeposit ? 'Sonstige Einzahlung' : 'Sonstige Auszahlung';
-                    const description = `${label} via PayPal (unbekannt: ${nameOrEmail})`;
+                    const label = data.isDeposit ? 'Unzugeordnete Einzahlung' : 'Unzugeordnete Auszahlung';
+                    const description = `${label} via PayPal (${nameOrEmail || 'unbekannt'})`;
 
-                    const success = await createLedgerEntry(db, 'system', finalAmount, type, description, data.transactionId, undefined, emailDateIso);
+                    const success = await createLedgerEntry(
+                        db,
+                        'system',
+                        finalAmount,
+                        type,
+                        description,
+                        data.transactionId,
+                        undefined,
+                        emailDateIso,
+                        targetClubId,
+                        {
+                            assignmentStatus: 'unassigned_review',
+                            needsReview: true,
+                            rawCounterparty: nameOrEmail || 'unbekannt',
+                            rawNote: subject,
+                            source: 'imap',
+                        }
+                    );
 
                     if (success) {
                         processedCount++;
-                        console.log(`✓ Ledger entry (System/Unbekannt): ${finalAmount}€ for "${nameOrEmail}" (txId: ${data.transactionId})`);
+                        console.log(`✓ Ledger entry (Quarantine/Review): ${finalAmount}€ for "${nameOrEmail}" (txId: ${data.transactionId})`);
                     } else {
                         console.log(`Skip (already processed): txId ${data.transactionId}`);
                     }
@@ -390,9 +446,26 @@ export async function processPayPalEmails(db: admin.firestore.Firestore) {
 
                 const finalAmount = data.isDeposit ? data.amount : -data.amount;
                 const type = data.isDeposit ? 'paypal_deposit' : 'paypal_withdrawal';
-                const description = `PayPal ${data.isDeposit ? 'Einzahlung von' : 'Auszahlung an'} ${data.nameOrEmail}`;
+                const description = `PayPal ${data.isDeposit ? 'Einzahlung von' : 'Auszahlung an'} ${nameOrEmail || 'Mitglied'}`;
 
-                const success = await createLedgerEntry(db, memberId, finalAmount, type, description, data.transactionId, undefined, emailDateIso, targetClubId);
+                const success = await createLedgerEntry(
+                    db,
+                    memberId,
+                    finalAmount,
+                    type,
+                    description,
+                    data.transactionId,
+                    undefined,
+                    emailDateIso,
+                    targetClubId,
+                    {
+                        assignmentStatus: 'matched',
+                        needsReview: false,
+                        rawCounterparty: nameOrEmail || undefined,
+                        rawNote: subject,
+                        source: 'imap',
+                    }
+                );
 
                 if (success) {
                     processedCount++;

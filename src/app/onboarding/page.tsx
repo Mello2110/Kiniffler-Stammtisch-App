@@ -44,6 +44,7 @@ export default function OnboardingPage() {
     // Step 1: Club & Member Basics
     const [clubName, setClubName] = useState("");
     const [displayName, setDisplayName] = useState("");
+    const [paypalName, setPaypalName] = useState("");
     const [foundingYear, setFoundingYear] = useState<string>(String(new Date().getFullYear()));
     const [enabledGames, setEnabledGames] = useState<GameDisciplineId[]>(["kniffel", "schocken", "kegeln"]);
 
@@ -113,6 +114,7 @@ export default function OnboardingPage() {
                 name: clubName.trim(),
                 slug: previewSlug,
                 displayName: displayName.trim() || undefined,
+                paypalName: paypalName.trim() || undefined,
                 foundingYear: Number.isInteger(parsedFoundingYear) ? parsedFoundingYear : new Date().getFullYear(),
                 primaryColor,
                 accentColor,
@@ -255,6 +257,23 @@ export default function OnboardingPage() {
                                     className="w-full"
                                 />
                             </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                Dein PayPal-Name (Vor- &amp; Nachname, empfohlen)
+                            </label>
+                            <input
+                                type="text"
+                                value={paypalName}
+                                onChange={(e) => setPaypalName(e.target.value)}
+                                placeholder="z.B. Max Mustermann (wie bei PayPal hinterlegt)"
+                                maxLength={60}
+                                className="w-full"
+                            />
+                            <p className="text-[11px] text-muted-foreground">
+                                Ermöglicht später automatische Zahlungszuordnung für Ein- &amp; Auszahlungen.
+                            </p>
                         </div>
 
                         <div className="space-y-2">

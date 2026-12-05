@@ -36,27 +36,61 @@ export function categorizeTransaction(
 }
 
 /**
- * Attempts to find a member ID by their PayPal display name.
- * This is the PRIMARY matching strategy — members store their PayPal name in the 'paypalName' field.
+ * Explicit opt-in tag for account-independent treasury bookings (userId: 'system').
+ * Matches ONLY deliberate tags `#KASSE` or `KASSE:` so normal words like
+ * "Stammtischkasse", "Wichtel Auszahlung", or "Auszahlung" never hijack member bookings.
  */
-export async function findMemberIdByPayPalName(db: any, name: string): Promise<string | null> {
-    if (!name) return null;
-    const lowerName = name.toLowerCase().trim();
+export function hasSystemKasseTag(text: string): boolean {
+    if (!text) return false;
+    return /(?:^|[\s(>„"'])(?:#kasse|kasse:)(?:$|[\s).,!?:;<“"'])/i.test(text);
+}
 
-    const membersSnap = await db.collection('members').get();
-    for (const doc of membersSnap.docs) {
+function normalizeMatchString(value: string): string {
+    return value
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+async function fetchClubMemberDocs(db: any, clubId: string = 'club_original'): Promise<any[]> {
+    const clubMembersSnap = await db.collection('clubs').doc(clubId).collection('members').get();
+    if (!clubMembersSnap.empty) {
+        return clubMembersSnap.docs;
+    }
+    if (clubId === 'club_original') {
+        const rootSnap = await db.collection('members').get();
+        return rootSnap.docs;
+    }
+    return [];
+}
+
+/**
+ * Attempts to find a member ID by their PayPal display name.
+ * Primary matching strategy — checks club-scoped members first (with root fallback for club_original).
+ */
+export async function findMemberIdByPayPalName(
+    db: any,
+    name: string,
+    clubId: string = 'club_original'
+): Promise<string | null> {
+    if (!name) return null;
+    const lowerName = normalizeMatchString(name);
+    if (lowerName.length < 2) return null;
+
+    const docs = await fetchClubMemberDocs(db, clubId);
+    // 1. Exact match on paypalName
+    for (const doc of docs) {
         const d = doc.data();
-        // 1. Exact match on paypalName
-        if (d.paypalName && d.paypalName.toLowerCase().trim() === lowerName) {
+        if (d.paypalName && normalizeMatchString(d.paypalName) === lowerName) {
             return doc.id;
         }
     }
-    // 2. Partial match (PayPal name contains member's paypalName or vice versa)
-    for (const doc of membersSnap.docs) {
+    // 2. Partial match (PayPal name contains member's paypalName or vice versa, min 3 chars)
+    for (const doc of docs) {
         const d = doc.data();
         if (d.paypalName) {
-            const pn = d.paypalName.toLowerCase().trim();
-            if (lowerName.includes(pn) || pn.includes(lowerName)) {
+            const pn = normalizeMatchString(d.paypalName);
+            if (pn.length >= 3 && (lowerName.includes(pn) || pn.includes(lowerName))) {
                 return doc.id;
             }
         }
@@ -65,42 +99,55 @@ export async function findMemberIdByPayPalName(db: any, name: string): Promise<s
 }
 
 /**
- * Attempts to find a member ID by email (fallback for backward compatibility).
+ * Attempts to find a member ID by email (paypalEmail first, then regular email).
  */
-export async function findMemberIdByEmail(db: any, email: string): Promise<string | null> {
-    if (!email) return null;
-    const lowerEmail = email.toLowerCase();
+export async function findMemberIdByEmail(
+    db: any,
+    email: string,
+    clubId: string = 'club_original'
+): Promise<string | null> {
+    if (!email || !email.includes('@')) return null;
+    const lowerEmail = email.toLowerCase().trim();
 
-    // 1. Try matching dedicated paypalEmail field
-    const paypalSnap = await db.collection('members')
-        .where('paypalEmail', '==', lowerEmail)
-        .limit(1)
-        .get();
-
-    if (!paypalSnap.empty) return paypalSnap.docs[0].id;
-
-    // 2. Fallback to regular email
-    const snap = await db.collection('members')
-        .where('email', '==', lowerEmail)
-        .limit(1)
-        .get();
-
-    if (snap.empty) return null;
-    return snap.docs[0].id;
+    const docs = await fetchClubMemberDocs(db, clubId);
+    for (const doc of docs) {
+        const d = doc.data();
+        if (d.paypalEmail && String(d.paypalEmail).toLowerCase().trim() === lowerEmail) {
+            return doc.id;
+        }
+    }
+    for (const doc of docs) {
+        const d = doc.data();
+        if (d.email && String(d.email).toLowerCase().trim() === lowerEmail) {
+            return doc.id;
+        }
+    }
+    return null;
 }
 
 /**
  * Attempts to find a member ID by app name (last resort fallback).
  */
-export async function findMemberIdByName(db: any, name: string): Promise<string | null> {
+export async function findMemberIdByName(
+    db: any,
+    name: string,
+    clubId: string = 'club_original'
+): Promise<string | null> {
     if (!name) return null;
-    const lowerName = name.toLowerCase();
+    const lowerName = normalizeMatchString(name);
+    if (lowerName.length < 2) return null;
 
-    const membersSnap = await db.collection('members').get();
-    for (const doc of membersSnap.docs) {
+    const docs = await fetchClubMemberDocs(db, clubId);
+    for (const doc of docs) {
         const d = doc.data();
-        if (d.name && d.name.toLowerCase() === lowerName) return doc.id;
-        if (d.name && lowerName.includes(d.name.toLowerCase())) return doc.id;
+        if (d.name && normalizeMatchString(d.name) === lowerName) return doc.id;
+    }
+    for (const doc of docs) {
+        const d = doc.data();
+        if (d.name) {
+            const dn = normalizeMatchString(d.name);
+            if (dn.length >= 3 && lowerName.includes(dn)) return doc.id;
+        }
     }
     return null;
 }
