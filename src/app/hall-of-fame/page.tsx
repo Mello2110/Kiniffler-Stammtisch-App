@@ -1,8 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { getDocs } from "firebase/firestore";
+import { useState, useEffect, useMemo } from "react";
+import { getDocs, query } from "firebase/firestore";
 import { useClub } from "@/contexts/ClubContext";
+import { useFirestoreQuery } from "@/hooks/useFirestoreQuery";
+import { buildMemberColorMap, getMemberColorHex } from "@/lib/avatarColors";
 import { Crown, Banknote, Calendar, Coins, Sparkles, Dice5, Zap, Gamepad2, Trophy } from "lucide-react";
 import { DEFAULT_HALL_OF_FAME_CATEGORIES } from "@/lib/defaultRuleset";
 import type { Member, Donation, Penalty, SetEvent, KniffelSheet, PointEntry, HallOfFameCategoryId } from "@/types";
@@ -19,21 +21,31 @@ interface RankedMember {
 
 export default function HallOfFamePage() {
     const { clubId, club, clubCollection } = useClub();
-    const [topDayWinners, setTopDayWinners] = useState<RankedMember[]>([]);
-    const [topDonors, setTopDonors] = useState<RankedMember[]>([]);
-    const [topPenaltyPayers, setTopPenaltyPayers] = useState<RankedMember[]>([]);
-    const [topHosts, setTopHosts] = useState<RankedMember[]>([]);
-    const [topParticipations, setTopParticipations] = useState<RankedMember[]>([]);
-    const [topScores, setTopScores] = useState<RankedMember[]>([]);
-    const [topKniffels, setTopKniffels] = useState<RankedMember[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
+    const [rawData, setRawData] = useState<{
+        donations: Donation[];
+        penalties: Penalty[];
+        events: SetEvent[];
+        sheets: KniffelSheet[];
+        points: PointEntry[];
+        gameSessions: UniversalGameSession[];
+    } | null>(null);
+    const [dataLoading, setDataLoading] = useState(true);
+
+    const qMembers = useMemo(
+        () => (clubId ? query(clubCollection("members")) : null),
+        [clubId, clubCollection]
+    );
+    const { data: members, loading: membersLoading } = useFirestoreQuery<Member>(qMembers);
+
+    const memberColorMap = useMemo(() => buildMemberColorMap(members), [members]);
 
     useEffect(() => {
+        let cancelled = false;
+        setDataLoading(true);
         const fetchAll = async () => {
             try {
                 // Parallel Fetching for maximum speed (club-scoped)
-                const [memSnap, donSnap, penSnap, evSnap, sheetSnap, pointSnap, sessionSnap] = await Promise.all([
-                    getDocs(clubCollection("members")),
+                const [donSnap, penSnap, evSnap, sheetSnap, pointSnap, sessionSnap] = await Promise.all([
                     getDocs(clubCollection("donations")),
                     getDocs(clubCollection("penalties")),
                     getDocs(clubCollection("set_events")),
@@ -42,205 +54,229 @@ export default function HallOfFamePage() {
                     getDocs(clubCollection("gameSessions"))
                 ]);
 
-                const members = memSnap.docs.map(d => ({ id: d.id, ...d.data() } as Member));
-                const memberMap = new Map(members.map(m => [m.id, m]));
+                if (cancelled) return;
 
-                const donations = donSnap.docs.map(d => ({ id: d.id, ...d.data() } as Donation));
-                const penalties = penSnap.docs.map(d => ({ id: d.id, ...d.data() } as Penalty));
-                const events = evSnap.docs.map(d => ({ id: d.id, ...d.data() } as SetEvent));
-                const sheets = sheetSnap.docs.map(d => ({ id: d.id, ...d.data() } as KniffelSheet));
-                const points = pointSnap.docs.map(d => ({ id: d.id, ...d.data() } as PointEntry));
-                const gameSessions = sessionSnap.docs.map(d => ({ id: d.id, ...d.data() } as UniversalGameSession));
-
-                // Identify ALL submitted sheet IDs (for backfill logic)
-                const submittedSheetIds = new Set<string>();
-                points.forEach(p => {
-                    if (p.sheetContributions) {
-                        Object.keys(p.sheetContributions).forEach(id => submittedSheetIds.add(id));
-                    }
+                setRawData({
+                    donations: donSnap.docs.map(d => ({ id: d.id, ...d.data() } as Donation)),
+                    penalties: penSnap.docs.map(d => ({ id: d.id, ...d.data() } as Penalty)),
+                    events: evSnap.docs.map(d => ({ id: d.id, ...d.data() } as SetEvent)),
+                    sheets: sheetSnap.docs.map(d => ({ id: d.id, ...d.data() } as KniffelSheet)),
+                    points: pointSnap.docs.map(d => ({ id: d.id, ...d.data() } as PointEntry)),
+                    gameSessions: sessionSnap.docs.map(d => ({ id: d.id, ...d.data() } as UniversalGameSession)),
                 });
-
-                // Filter for "Ranked" games
-                // Logic: 
-                // 1. Explicitly marked as isSubmitted
-                // 2. Or is in the points matrix (submittedSheetIds)
-                // 3. Or (Special Backfill) has NO isSubmitted field yet (meaning it's an old game)
-                const rankedSheets = sheets.filter(s => 
-                    s.isSubmitted === true || 
-                    submittedSheetIds.has(s.id) || 
-                    s.isSubmitted === undefined
-                );
-
-                // --- PROCESS RANKINGS ---
-
-                // A. Top Donors
-                const donorStats: Record<string, number> = {};
-                donations.forEach(d => {
-                    donorStats[d.userId] = (donorStats[d.userId] || 0) + d.amount;
-                });
-                const sortedDonors = Object.entries(donorStats)
-                    .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 3);
-                setTopDonors(sortedDonors);
-
-                // B. Top Penalty Payers
-                const penaltyStats: Record<string, number> = {};
-                penalties.filter(p => p.isPaid).forEach(p => {
-                    penaltyStats[p.userId] = (penaltyStats[p.userId] || 0) + p.amount;
-                });
-                const sortedPayers = Object.entries(penaltyStats)
-                    .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 3);
-                setTopPenaltyPayers(sortedPayers);
-
-                // C. Top Hosts
-                const hostStats: Record<string, number> = {};
-                events.forEach(e => {
-                    if (e.hostId && e.hostId !== "neutral") {
-                        hostStats[e.hostId] = (hostStats[e.hostId] || 0) + 1;
-                    }
-                });
-                const sortedHosts = Object.entries(hostStats)
-                    .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 3);
-                setTopHosts(sortedHosts);
-
-                // D. Top Participations (Most Ranked Games)
-                const participationStats: Record<string, number> = {};
-                rankedSheets.forEach(s => {
-                    if (s.memberSnapshot) {
-                        s.memberSnapshot.forEach(uid => {
-                            participationStats[uid] = (participationStats[uid] || 0) + 1;
-                        });
-                    }
-                });
-                const sortedParticipations = Object.entries(participationStats)
-                    .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 3);
-                setTopParticipations(sortedParticipations);
-
-                // E. Top Scores (Highest Single Game Score)
-                // Helper functions mirroring KniffelScorecard calculation
-                const UPPER_FIELDS = ["ones", "twos", "threes", "fours", "fives", "sixes"];
-                const getNumericVal = (v: any): number => (typeof v === 'number' ? v : 0);
-                const calcTotal = (scoreObj: any): number => {
-                    const upperSum = UPPER_FIELDS.reduce((s, f) => s + getNumericVal(scoreObj[f]), 0);
-                    const bonus = upperSum >= 63 ? 35 : 0;
-                    const lowerSum = Object.entries(scoreObj)
-                        .filter(([k]) => !UPPER_FIELDS.includes(k))
-                        .reduce((s, [, v]) => s + getNumericVal(v), 0);
-                    return upperSum + bonus + lowerSum;
-                };
-
-                const scoreStats: Record<string, number> = {};
-                rankedSheets.forEach(s => {
-                    if (s.scores) {
-                        Object.entries(s.scores).forEach(([uid, scoreObj]) => {
-                            if (!memberMap.has(uid)) return;
-                            const total = calcTotal(scoreObj);
-                            if (!scoreStats[uid] || total > scoreStats[uid]) {
-                                scoreStats[uid] = total;
-                            }
-                        });
-                    }
-                });
-                const sortedScores = Object.entries(scoreStats)
-                    .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 3);
-                setTopScores(sortedScores);
-
-                // F. Top Kniffels (Most Kniffels rolled)
-                const kniffelStats: Record<string, number> = {};
-                rankedSheets.forEach(s => {
-                    if (s.scores) {
-                        Object.entries(s.scores).forEach(([uid, scoreObj]) => {
-                            if (!memberMap.has(uid)) return;
-                            const kniffelValue = scoreObj.kniffel;
-                            if (typeof kniffelValue === 'number' && kniffelValue > 0) {
-                                kniffelStats[uid] = (kniffelStats[uid] || 0) + 1;
-                            }
-                        });
-                    }
-                });
-                const sortedKniffels = Object.entries(kniffelStats)
-                    .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 3);
-                setTopKniffels(sortedKniffels);
-
-                // G. Tagessieger (nur Siege aus Spielen, die in die Saison-Matrix eingetragen wurden)
-                const dayWinStats: Record<string, number> = {};
-
-                // Kniffeln (rankedSheets)
-                rankedSheets.forEach(s => {
-                    if (!s.scores) return;
-                    const candidates: { uid: string; total: number }[] = [];
-                    Object.entries(s.scores).forEach(([uid, scoreObj]) => {
-                        if (!memberMap.has(uid)) return;
-                        candidates.push({ uid, total: calcTotal(scoreObj) });
-                    });
-                    if (candidates.length === 0) return;
-                    const maxScore = Math.max(...candidates.map(x => x.total));
-                    if (maxScore > 0) {
-                        candidates.filter(x => x.total === maxScore).forEach(w => {
-                            dayWinStats[w.uid] = (dayWinStats[w.uid] || 0) + 1;
-                        });
-                    }
-                });
-
-                // Schocken & Kegeln (submitted gameSessions)
-                gameSessions.filter(gs => gs.isSubmitted === true).forEach(gs => {
-                    const state: any = (gs as any).state;
-                    const players: any[] = state?.players || [];
-                    if (gs.gameType === "schocken") {
-                        const candidates = players
-                            .filter(pl => memberMap.has(pl.id))
-                            .map(pl => ({ uid: pl.id, halves: Number(pl.halvesLost ?? 0), finals: Number(pl.finalLosses ?? 0) }));
-                        if (candidates.length === 0) return;
-                        const minHalves = Math.min(...candidates.map(x => x.halves));
-                        const bestHalves = candidates.filter(x => x.halves === minHalves);
-                        const minFinals = Math.min(...bestHalves.map(x => x.finals));
-                        bestHalves.filter(x => x.finals === minFinals).forEach(w => {
-                            dayWinStats[w.uid] = (dayWinStats[w.uid] || 0) + 1;
-                        });
-                    } else if (gs.gameType === "kegeln") {
-                        const candidates = players
-                            .filter(pl => memberMap.has(pl.id))
-                            .map(pl => {
-                                const rounds: number[] = Array.isArray(pl.rounds) ? pl.rounds : [];
-                                const sum = rounds.reduce((acc, v) => acc + (Number(v) || 0), 0);
-                                return { uid: pl.id, total: Number(pl.totalPins ?? sum) };
-                            });
-                        if (candidates.length === 0) return;
-                        const maxPins = Math.max(...candidates.map(x => x.total));
-                        if (maxPins > 0) {
-                            candidates.filter(x => x.total === maxPins).forEach(w => {
-                                dayWinStats[w.uid] = (dayWinStats[w.uid] || 0) + 1;
-                            });
-                        }
-                    }
-                });
-
-                const sortedDayWinners = Object.entries(dayWinStats)
-                    .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 3);
-                setTopDayWinners(sortedDayWinners);
-
             } catch (err) {
                 console.error("Error fetching HoF data", err);
             } finally {
-                setIsLoading(false);
+                if (!cancelled) setDataLoading(false);
             }
         };
 
         fetchAll();
+        return () => { cancelled = true; };
     }, [clubId, clubCollection]);
+
+    const {
+        topDayWinners,
+        topDonors,
+        topPenaltyPayers,
+        topHosts,
+        topParticipations,
+        topScores,
+        topKniffels,
+    } = useMemo(() => {
+        if (!rawData) {
+            return {
+                topDayWinners: [] as RankedMember[],
+                topDonors: [] as RankedMember[],
+                topPenaltyPayers: [] as RankedMember[],
+                topHosts: [] as RankedMember[],
+                topParticipations: [] as RankedMember[],
+                topScores: [] as RankedMember[],
+                topKniffels: [] as RankedMember[],
+            };
+        }
+
+        const { donations, penalties, events, sheets, points, gameSessions } = rawData;
+        const memberMap = new Map(members.map(m => [m.id, m]));
+
+        // Identify ALL submitted sheet IDs (for backfill logic)
+        const submittedSheetIds = new Set<string>();
+        points.forEach(p => {
+            if (p.sheetContributions) {
+                Object.keys(p.sheetContributions).forEach(id => submittedSheetIds.add(id));
+            }
+        });
+
+        // Filter for "Ranked" games
+        const rankedSheets = sheets.filter(s =>
+            s.isSubmitted === true ||
+            submittedSheetIds.has(s.id) ||
+            s.isSubmitted === undefined
+        );
+
+        // --- PROCESS RANKINGS ---
+
+        // A. Top Donors
+        const donorStats: Record<string, number> = {};
+        donations.forEach(d => {
+            donorStats[d.userId] = (donorStats[d.userId] || 0) + d.amount;
+        });
+        const sortedDonors = Object.entries(donorStats)
+            .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 3);
+
+        // B. Top Penalty Payers
+        const penaltyStats: Record<string, number> = {};
+        penalties.filter(p => p.isPaid).forEach(p => {
+            penaltyStats[p.userId] = (penaltyStats[p.userId] || 0) + p.amount;
+        });
+        const sortedPayers = Object.entries(penaltyStats)
+            .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 3);
+
+        // C. Top Hosts
+        const hostStats: Record<string, number> = {};
+        events.forEach(e => {
+            if (e.hostId && e.hostId !== "neutral") {
+                hostStats[e.hostId] = (hostStats[e.hostId] || 0) + 1;
+            }
+        });
+        const sortedHosts = Object.entries(hostStats)
+            .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 3);
+
+        // D. Top Participations (Most Ranked Games)
+        const participationStats: Record<string, number> = {};
+        rankedSheets.forEach(s => {
+            if (s.memberSnapshot) {
+                s.memberSnapshot.forEach(uid => {
+                    participationStats[uid] = (participationStats[uid] || 0) + 1;
+                });
+            }
+        });
+        const sortedParticipations = Object.entries(participationStats)
+            .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 3);
+
+        // E. Top Scores (Highest Single Game Score)
+        const UPPER_FIELDS = ["ones", "twos", "threes", "fours", "fives", "sixes"];
+        const getNumericVal = (v: any): number => (typeof v === 'number' ? v : 0);
+        const calcTotal = (scoreObj: any): number => {
+            const upperSum = UPPER_FIELDS.reduce((s, f) => s + getNumericVal(scoreObj[f]), 0);
+            const bonus = upperSum >= 63 ? 35 : 0;
+            const lowerSum = Object.entries(scoreObj)
+                .filter(([k]) => !UPPER_FIELDS.includes(k))
+                .reduce((s, [, v]) => s + getNumericVal(v), 0);
+            return upperSum + bonus + lowerSum;
+        };
+
+        const scoreStats: Record<string, number> = {};
+        rankedSheets.forEach(s => {
+            if (s.scores) {
+                Object.entries(s.scores).forEach(([uid, scoreObj]) => {
+                    if (!memberMap.has(uid)) return;
+                    const total = calcTotal(scoreObj);
+                    if (!scoreStats[uid] || total > scoreStats[uid]) {
+                        scoreStats[uid] = total;
+                    }
+                });
+            }
+        });
+        const sortedScores = Object.entries(scoreStats)
+            .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 3);
+
+        // F. Top Kniffels (Most Kniffels rolled)
+        const kniffelStats: Record<string, number> = {};
+        rankedSheets.forEach(s => {
+            if (s.scores) {
+                Object.entries(s.scores).forEach(([uid, scoreObj]) => {
+                    if (!memberMap.has(uid)) return;
+                    const kniffelValue = scoreObj.kniffel;
+                    if (typeof kniffelValue === 'number' && kniffelValue > 0) {
+                        kniffelStats[uid] = (kniffelStats[uid] || 0) + 1;
+                    }
+                });
+            }
+        });
+        const sortedKniffels = Object.entries(kniffelStats)
+            .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 3);
+
+        // G. Tagessieger
+        const dayWinStats: Record<string, number> = {};
+
+        rankedSheets.forEach(s => {
+            if (!s.scores) return;
+            const candidates: { uid: string; total: number }[] = [];
+            Object.entries(s.scores).forEach(([uid, scoreObj]) => {
+                if (!memberMap.has(uid)) return;
+                candidates.push({ uid, total: calcTotal(scoreObj) });
+            });
+            if (candidates.length === 0) return;
+            const maxScore = Math.max(...candidates.map(x => x.total));
+            if (maxScore > 0) {
+                candidates.filter(x => x.total === maxScore).forEach(w => {
+                    dayWinStats[w.uid] = (dayWinStats[w.uid] || 0) + 1;
+                });
+            }
+        });
+
+        gameSessions.filter(gs => gs.isSubmitted === true).forEach(gs => {
+            const state: any = (gs as any).state;
+            const players: any[] = state?.players || [];
+            if (gs.gameType === "schocken") {
+                const candidates = players
+                    .filter(pl => memberMap.has(pl.id))
+                    .map(pl => ({ uid: pl.id, halves: Number(pl.halvesLost ?? 0), finals: Number(pl.finalLosses ?? 0) }));
+                if (candidates.length === 0) return;
+                const minHalves = Math.min(...candidates.map(x => x.halves));
+                const bestHalves = candidates.filter(x => x.halves === minHalves);
+                const minFinals = Math.min(...bestHalves.map(x => x.finals));
+                bestHalves.filter(x => x.finals === minFinals).forEach(w => {
+                    dayWinStats[w.uid] = (dayWinStats[w.uid] || 0) + 1;
+                });
+            } else if (gs.gameType === "kegeln") {
+                const candidates = players
+                    .filter(pl => memberMap.has(pl.id))
+                    .map(pl => {
+                        const rounds: number[] = Array.isArray(pl.rounds) ? pl.rounds : [];
+                        const sum = rounds.reduce((acc, v) => acc + (Number(v) || 0), 0);
+                        return { uid: pl.id, total: Number(pl.totalPins ?? sum) };
+                    });
+                if (candidates.length === 0) return;
+                const maxPins = Math.max(...candidates.map(x => x.total));
+                if (maxPins > 0) {
+                    candidates.filter(x => x.total === maxPins).forEach(w => {
+                        dayWinStats[w.uid] = (dayWinStats[w.uid] || 0) + 1;
+                    });
+                }
+            }
+        });
+
+        const sortedDayWinners = Object.entries(dayWinStats)
+            .map(([uid, val]) => ({ id: uid, name: memberMap.get(uid)?.name || "Unknown", value: val }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 3);
+
+        return {
+            topDayWinners: sortedDayWinners,
+            topDonors: sortedDonors,
+            topPenaltyPayers: sortedPayers,
+            topHosts: sortedHosts,
+            topParticipations: sortedParticipations,
+            topScores: sortedScores,
+            topKniffels: sortedKniffels,
+        };
+    }, [rawData, members]);
+
+    const isLoading = membersLoading || dataLoading;
 
     const RankCard = ({ title, icon: Icon, data, unit, colorHex, headerId }: any) => (
         <div className="relative group overflow-hidden bg-card border rounded-[2.5rem] hover:border-primary/50 transition-all duration-500 shadow-sm hover:shadow-2xl hover:shadow-primary/20 p-8 flex flex-col gap-6">
@@ -287,14 +323,20 @@ export default function HallOfFamePage() {
                                 </div>
 
                                 <div className="flex-grow min-w-0">
-                                    <p className="font-semibold truncate leading-tight select-all">{item.name}</p>
-                                    <div className="flex items-center gap-1.5 mt-0.5">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <span
+                                            className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                            style={{ backgroundColor: memberColorMap.get(item.id) ?? getMemberColorHex({ id: item.id }) }}
+                                        />
+                                        <p className="font-semibold truncate leading-tight select-all">{item.name}</p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mt-1">
                                         <div className="h-1 w-8 rounded-full bg-border overflow-hidden">
                                             <div
                                                 className="h-full rounded-full transition-all duration-1000"
                                                 style={{
                                                     width: '100%',
-                                                    backgroundColor: colorHex,
+                                                    backgroundColor: memberColorMap.get(item.id) ?? colorHex,
                                                     opacity: 1 - (index * 0.25)
                                                 }}
                                             />

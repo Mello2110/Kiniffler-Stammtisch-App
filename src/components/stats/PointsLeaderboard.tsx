@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { Trophy, Medal, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { MemberAvatar } from "@/components/common/MemberAvatar";
 import type { PointEntry, Member } from "@/types";
 
 interface PointsLeaderboardProps {
@@ -30,6 +31,7 @@ export function PointsLeaderboard({ points, members }: PointsLeaderboardProps) {
                 return {
                     userId,
                     name: member.name,
+                    member,
                     totalPoints
                 };
             })
@@ -56,8 +58,15 @@ export function PointsLeaderboard({ points, members }: PointsLeaderboardProps) {
                 {leaderData.length > 0 ? (
                     leaderData.map((data) => (
                         <div key={data.userId} className="relative flex items-center gap-4 p-4 rounded-xl border border-yellow-500/30 bg-yellow-500/5 shadow-sm">
-                            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-yellow-500/20 text-yellow-600 dark:text-yellow-400 border border-yellow-500/30">
-                                <Trophy className="h-6 w-6" />
+                            <div className="relative shrink-0">
+                                <MemberAvatar
+                                    member={data.member}
+                                    size="md"
+                                    className="h-12 w-12 text-base ring-2 ring-yellow-500/60"
+                                />
+                                <div className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-yellow-500 text-black shadow">
+                                    <Trophy className="h-3 w-3" />
+                                </div>
                             </div>
                             <div>
                                 <div className="text-sm font-medium text-yellow-700 dark:text-yellow-300 uppercase tracking-wide text-[10px] mb-0.5">

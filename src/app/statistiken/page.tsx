@@ -1,8 +1,10 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { getDocs, orderBy, query } from "firebase/firestore";
 import { useClub } from "@/contexts/ClubContext";
+import { useFirestoreQuery } from "@/hooks/useFirestoreQuery";
+import { buildMemberColorMap, getMemberColorHex } from "@/lib/avatarColors";
 import type { Member, KniffelSheet, TokenTransaction } from "@/types";
 import {
     BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -103,10 +105,6 @@ const calcMatrixBonusPoints = (
     return bonus;
 };
 
-// ─── Chart Color Palette ─────────────────────────────────────────────────────
-
-const COLORS = ["#c0707f", "#00BCD4", "#FF9800", "#C62828", "#1A5C2E", "#D4A017", "#EC4899", "#6B7280"];
-
 // ─── Sheet year helper ───────────────────────────────────────────────────────
 
 const getSheetYear = (sheet: KniffelSheet): number => {
@@ -125,11 +123,16 @@ const getSheetYear = (sheet: KniffelSheet): number => {
 
 export default function StatistikenPage() {
     const { clubId, clubCollection } = useClub();
-    const [members, setMembers] = useState<Member[]>([]);
     const [sheets, setSheets] = useState<KniffelSheet[]>([]);
     const [submittedIds, setSubmittedIds] = useState<Set<string>>(new Set());
     const [tokenTransactions, setTokenTransactions] = useState<TokenTransaction[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
+    const [dataLoading, setDataLoading] = useState(true);
+
+    const qMembers = useMemo(
+        () => (clubId ? query(clubCollection("members")) : null),
+        [clubId, clubCollection]
+    );
+    const { data: members, loading: membersLoading } = useFirestoreQuery<Member>(qMembers);
 
     const currentYear = new Date().getFullYear();
     const [seasonFilter, setSeasonFilter] = useState<SeasonFilter>("current");
@@ -138,17 +141,54 @@ export default function StatistikenPage() {
     const [sortKey, setSortKey] = useState<SortKey>("participations");
     const [sortDir, setSortDir] = useState<SortDir>("desc");
     const [selectedPlayers, setSelectedPlayers] = useState<Set<string>>(new Set());
+    const initializedClubRef = useRef<string | null>(null);
+    const knownMemberIdsRef = useRef<Set<string>>(new Set());
+
+    // Keep selectedPlayers synced without wiping manual toggles when member colors update live
+    useEffect(() => {
+        if (!clubId || membersLoading) return;
+
+        if (initializedClubRef.current !== clubId) {
+            initializedClubRef.current = clubId;
+            const ids = members.map(m => m.id);
+            knownMemberIdsRef.current = new Set(ids);
+            setSelectedPlayers(new Set(ids));
+            return;
+        }
+
+        const currentIds = new Set(members.map(m => m.id));
+        const newlyAdded = members.filter(m => !knownMemberIdsRef.current.has(m.id));
+        let removedAny = false;
+        knownMemberIdsRef.current.forEach(id => {
+            if (!currentIds.has(id)) removedAny = true;
+        });
+
+        if (newlyAdded.length > 0 || removedAny) {
+            knownMemberIdsRef.current = currentIds;
+            setSelectedPlayers(prev => {
+                const next = new Set<string>();
+                prev.forEach(id => {
+                    if (currentIds.has(id)) next.add(id);
+                });
+                newlyAdded.forEach(m => next.add(m.id));
+                return next;
+            });
+        }
+    }, [clubId, members, membersLoading]);
 
     useEffect(() => {
+        let cancelled = false;
+        setDataLoading(true);
         (async () => {
             try {
-                const [memSnap, sheetSnap, pointSnap] = await Promise.all([
-                    getDocs(clubCollection("members")),
+                const [sheetSnap, pointSnap, transSnap] = await Promise.all([
                     getDocs(clubCollection("kniffelSheets")),
                     getDocs(clubCollection("points")),
+                    getDocs(query(clubCollection("tokenTransactions"), orderBy("timestamp", "desc"))),
                 ]);
 
-                const fetchedMembers = memSnap.docs.map(d => ({ id: d.id, ...d.data() } as Member));
+                if (cancelled) return;
+
                 const fetchedSheets = sheetSnap.docs.map(d => ({ id: d.id, ...d.data() } as KniffelSheet));
 
                 const ids = new Set<string>();
@@ -157,16 +197,12 @@ export default function StatistikenPage() {
                     if (contribs) Object.keys(contribs).forEach(id => ids.add(id));
                 });
 
-                setMembers(fetchedMembers);
                 setSheets(fetchedSheets);
                 setSubmittedIds(ids);
-                setSelectedPlayers(new Set(fetchedMembers.map(m => m.id)));
-
-                // Fetch Token Transactions
-                const transSnap = await getDocs(query(clubCollection("tokenTransactions"), orderBy("timestamp", "desc")));
                 setTokenTransactions(transSnap.docs.map(d => {
                     const data = d.data();
                     return {
+                        id: d.id,
                         ...data,
                         timestamp: data.timestamp
                     } as TokenTransaction;
@@ -174,10 +210,14 @@ export default function StatistikenPage() {
             } catch (err) {
                 console.error("Error fetching stats data", err);
             } finally {
-                setIsLoading(false);
+                if (!cancelled) setDataLoading(false);
             }
         })();
+        return () => { cancelled = true; };
     }, [clubId, clubCollection]);
+
+    const memberColorMap = useMemo(() => buildMemberColorMap(members), [members]);
+    const isLoading = membersLoading || dataLoading;
 
     // Available years from sheet data
     const availableYears = useMemo(() => {
@@ -292,14 +332,14 @@ export default function StatistikenPage() {
         const filtered = playerStats.filter(p => selectedPlayers.has(p.id));
 
         if (chartMetric === "scores_over_time") {
-            // Line chart: one entry per game, one line per player
+            // Line chart: one entry per game, keyed by player ID to avoid name collisions
             const allLabels = new Set<string>();
             playerStats.forEach(p => p.scoreHistory.forEach(h => allLabels.add(h.label)));
             return Array.from(allLabels).map(label => {
-                const point: any = { label };
+                const point: Record<string, string | number> = { label };
                 filtered.forEach(p => {
                     const entry = p.scoreHistory.find(h => h.label === label);
-                    if (entry) point[p.name] = entry.score;
+                    if (entry) point[p.id] = entry.score;
                 });
                 return point;
             });
@@ -307,6 +347,7 @@ export default function StatistikenPage() {
 
         // Bar chart for any other metric
         return filtered.map(p => ({
+            id: p.id,
             name: p.name,
             value: p[chartMetric as keyof PlayerStats] as number,
         }));
@@ -363,8 +404,6 @@ export default function StatistikenPage() {
         { label: "Striche", value: "strokes" },
         { label: "Kniffel", value: "kniffels" },
     ];
-
-    const memberColorMap = new Map(members.map((m, i) => [m.id, COLORS[i % COLORS.length]]));
 
     return (
         <div className="space-y-8 pb-10 max-w-full overflow-x-hidden">
@@ -499,8 +538,8 @@ export default function StatistikenPage() {
                                         <td className="px-4 py-3 font-semibold sticky left-0 z-10 bg-card/95 backdrop-blur-sm border-r border-white/5 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">
                                             <div className="flex items-center gap-2 min-w-[100px]">
                                                 <span
-                                                    className="inline-block w-2 h-2 rounded-full shrink-0"
-                                                    style={{ backgroundColor: memberColorMap.get(p.id) ?? "#888" }}
+                                                    className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                                    style={{ backgroundColor: memberColorMap.get(p.id) ?? getMemberColorHex({ id: p.id }) }}
                                                 />
                                                 <span className="truncate">{p.name}</span>
                                                 {idx === 0 && sortKey !== "name" && (
@@ -567,7 +606,7 @@ export default function StatistikenPage() {
                 {/* Player toggles */}
                 <div className="flex flex-wrap gap-1.5 pb-2">
                     {members.map(m => {
-                        const color = memberColorMap.get(m.id) ?? "#888";
+                        const color = memberColorMap.get(m.id) ?? getMemberColorHex(m);
                         const active = selectedPlayers.has(m.id);
                         return (
                             <button
@@ -617,18 +656,22 @@ export default function StatistikenPage() {
                                     <Legend wrapperStyle={{ fontSize: '10px', paddingTop: '10px' }} />
                                     {members
                                         .filter(m => selectedPlayers.has(m.id))
-                                        .map(m => (
-                                            <Line
-                                                key={m.id}
-                                                type="monotone"
-                                                dataKey={m.name}
-                                                stroke={memberColorMap.get(m.id)}
-                                                strokeWidth={2.5}
-                                                dot={{ r: 3, strokeWidth: 2 }}
-                                                activeDot={{ r: 5, strokeWidth: 0 }}
-                                                connectNulls={false}
-                                            />
-                                        ))}
+                                        .map(m => {
+                                            const color = memberColorMap.get(m.id) ?? getMemberColorHex(m);
+                                            return (
+                                                <Line
+                                                    key={m.id}
+                                                    type="monotone"
+                                                    dataKey={m.id}
+                                                    name={m.name}
+                                                    stroke={color}
+                                                    strokeWidth={2.5}
+                                                    dot={{ r: 3, strokeWidth: 2, fill: color }}
+                                                    activeDot={{ r: 5, strokeWidth: 0, fill: color }}
+                                                    connectNulls={false}
+                                                />
+                                            );
+                                        })}
                                 </LineChart>
                             ) : (
                                 <BarChart data={chartData} layout="vertical" margin={{ left: 0, right: 30 }}>
@@ -657,10 +700,9 @@ export default function StatistikenPage() {
                                         formatter={(value) => [value, CHART_METRICS.find(m => m.value === chartMetric)?.label ?? ""]}
                                     />
                                     <Bar dataKey="value" name={CHART_METRICS.find(m => m.value === chartMetric)?.label ?? ""} radius={[0, 4, 4, 0]} barSize={20}>
-                                        {chartData.map((entry: any, i) => {
-                                            const member = members.find(m => m.name === entry.name);
-                                            const color = member ? (memberColorMap.get(member.id) ?? COLORS[i % COLORS.length]) : COLORS[i % COLORS.length];
-                                            return <Cell key={i} fill={color} />;
+                                        {(chartData as Array<{ id: string; name: string; value: number }>).map((entry) => {
+                                            const color = memberColorMap.get(entry.id) ?? getMemberColorHex({ id: entry.id });
+                                            return <Cell key={entry.id} fill={color} />;
                                         })}
                                     </Bar>
                                 </BarChart>
@@ -699,6 +741,12 @@ export default function StatistikenPage() {
                                                 </div>
                                                 <div className="flex flex-col">
                                                     <div className="text-sm font-bold flex items-center gap-2">
+                                                        {member && (
+                                                            <span
+                                                                className="inline-block w-2 h-2 rounded-full shrink-0"
+                                                                style={{ backgroundColor: memberColorMap.get(member.id) ?? getMemberColorHex(member) }}
+                                                            />
+                                                        )}
                                                         {member?.name || "Unbekannt"}
                                                         {t.type === 'shiny' && <span className="text-[10px] bg-yellow-500 text-black px-1 rounded font-black italic">SHINY!</span>}
                                                     </div>

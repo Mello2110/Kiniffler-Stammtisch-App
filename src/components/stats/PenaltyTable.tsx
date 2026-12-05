@@ -5,6 +5,7 @@ import { format, parseISO } from "date-fns";
 import { ArrowUpDown, Check, X, Search, Pencil, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Penalty, Member } from "@/types";
+import { MemberAvatar } from "@/components/common/MemberAvatar";
 import { doc, updateDoc, deleteDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useClub } from "@/contexts/ClubContext";
@@ -140,9 +141,13 @@ export function PenaltyTable({ penalties, members, onEdit, canManage }: PenaltyT
                                         <tr key={penalty.id} className="border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted">
                                             <td className="p-4 align-middle font-medium">
                                                 <div className="flex items-center gap-2">
-                                                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-muted border text-xs font-bold">
-                                                        {member?.name.substring(0, 2).toUpperCase() || "??"}
-                                                    </div>
+                                                    {member ? (
+                                                        <MemberAvatar member={member} size="sm" />
+                                                    ) : (
+                                                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-muted border text-xs font-bold shrink-0">
+                                                            ??
+                                                        </div>
+                                                    )}
                                                     {member?.name || "Unknown"}
                                                 </div>
                                             </td>

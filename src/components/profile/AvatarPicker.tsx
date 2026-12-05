@@ -13,15 +13,23 @@ interface AvatarPickerProps {
     currentIcon: string;
     currentColor: string;   // Now a color KEY, e.g. "lachs", "indigo"
     memberName?: string;
+    usedColors?: Record<string, string[]>; // colorKey -> names of other club members using this color
     onSelect: (icon: string, bgColor: string) => void;
     onClose: () => void;
+}
+
+function getInitials(name: string): string {
+    const parts = (name || "??").trim().split(/\s+/);
+    return parts.length > 1
+        ? (parts[0][0] + parts[1][0]).toUpperCase()
+        : parts[0].substring(0, 2).toUpperCase();
 }
 
 // ============================================
 // COMPONENT
 // ============================================
 
-export function AvatarPicker({ currentIcon, currentColor, memberName, onSelect, onClose }: AvatarPickerProps) {
+export function AvatarPicker({ currentIcon, currentColor, memberName, usedColors, onSelect, onClose }: AvatarPickerProps) {
     const [selectedKey, setSelectedKey] = useState(currentColor || "indigo");
 
     const handleConfirm = () => {
@@ -30,12 +38,10 @@ export function AvatarPicker({ currentIcon, currentColor, memberName, onSelect, 
     };
 
     // Calculate initials for preview
-    const nameParts = (memberName || "??").trim().split(/\s+/);
-    const initials = nameParts.length > 1
-        ? (nameParts[0][0] + nameParts[1][0]).toUpperCase()
-        : nameParts[0].substring(0, 2).toUpperCase();
+    const initials = getInitials(memberName || "??");
 
     const selectedHex = getAvatarColorHex(selectedKey);
+    const selectedUsedBy = usedColors?.[selectedKey] ?? [];
 
     return (
         <div
@@ -63,28 +69,55 @@ export function AvatarPicker({ currentIcon, currentColor, memberName, onSelect, 
                         <div className="grid grid-cols-4 gap-4">
                             {AVATAR_COLORS.map((color) => {
                                 const isSelected = selectedKey === color.key;
+                                const usedBy = usedColors?.[color.key] ?? [];
+                                const titleText = usedBy.length > 0
+                                    ? `${color.name} (verwendet von: ${usedBy.join(", ")})`
+                                    : color.name;
                                 return (
                                     <button
                                         key={color.key}
+                                        type="button"
                                         onClick={() => setSelectedKey(color.key)}
                                         className={cn(
-                                            "h-16 w-full rounded-2xl transition-all flex items-center justify-center relative",
+                                            "h-16 w-full rounded-2xl transition-all flex items-center justify-center relative cursor-pointer",
                                             isSelected
                                                 ? "ring-4 ring-offset-2 ring-primary ring-offset-background scale-105 shadow-lg z-10"
                                                 : "hover:scale-105 shadow hover:shadow-md"
                                         )}
                                         style={{ backgroundColor: color.hex }}
-                                        title={color.name}
+                                        title={titleText}
                                     >
                                         {isSelected && (
                                             <div className="absolute inset-0 flex items-center justify-center bg-black/25 rounded-2xl">
                                                 <Check className="h-8 w-8 text-white drop-shadow-md" />
                                             </div>
                                         )}
+                                        {usedBy.length > 0 && (
+                                            <div className="absolute bottom-1 right-1 flex -space-x-1 pointer-events-none">
+                                                {usedBy.slice(0, 2).map((uName, idx) => (
+                                                    <span
+                                                        key={`${color.key}-${idx}`}
+                                                        className="px-1 py-0.5 rounded-md bg-black/55 text-white text-[9px] font-bold leading-none backdrop-blur-sm"
+                                                    >
+                                                        {getInitials(uName)}
+                                                    </span>
+                                                ))}
+                                                {usedBy.length > 2 && (
+                                                    <span className="px-1 py-0.5 rounded-md bg-black/55 text-white text-[9px] font-bold leading-none">
+                                                        +{usedBy.length - 2}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        )}
                                     </button>
                                 );
                             })}
                         </div>
+                        {selectedUsedBy.length > 0 && (
+                            <p className="text-xs text-muted-foreground">
+                                Hinweis: Diese Farbe wird bereits von <span className="font-semibold text-foreground">{selectedUsedBy.join(", ")}</span> genutzt (du kannst sie trotzdem wählen).
+                            </p>
+                        )}
                     </div>
 
                     {/* Preview */}

@@ -5,6 +5,7 @@ import { doc, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useClub } from "@/contexts/ClubContext";
 import { pointDocId } from "@/lib/seasonPoints";
+import { getMemberColorHex } from "@/lib/avatarColors";
 import { cn } from "@/lib/utils";
 import type { GameDisciplineId, Member, PointEntry } from "@/types";
 
@@ -95,7 +96,13 @@ export function PointsMatrix({ members, points, currentYear, gameType = "kniffel
                     {memberTotals.map(member => (
                         <tr key={member.id} className="group">
                             <td className="p-3 sm:p-4 font-medium sticky left-0 bg-secondary z-10 border-r border-white/20 whitespace-nowrap">
-                                {member.name}
+                                <div className="flex items-center gap-2">
+                                    <span
+                                        className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                        style={{ backgroundColor: getMemberColorHex(member) }}
+                                    />
+                                    <span>{member.name}</span>
+                                </div>
                             </td>
                             {MONTHS.map((_, monthIndex) => {
                                 const currentPoints = getMonthPoints(member.id, monthIndex);

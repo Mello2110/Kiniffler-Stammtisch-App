@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import { getAvatarColorHex } from "@/lib/avatarColors";
+import { getMemberColorHex } from "@/lib/avatarColors";
 import type { Member } from "@/types";
 
 // ============================================
@@ -9,7 +9,7 @@ import type { Member } from "@/types";
 // ============================================
 
 interface MemberAvatarProps {
-    member: Pick<Member, "avatar" | "name">;
+    member: Pick<Member, "avatar" | "name"> & { id?: string };
     size?: "sm" | "md" | "lg";
     className?: string;
 }
@@ -29,10 +29,9 @@ const SIZE_CLASSES = {
 // ============================================
 
 export function MemberAvatar({ member, size = "md", className }: MemberAvatarProps) {
-    // bgColor now stores a color KEY (e.g. "lachs", "indigo") or a legacy Tailwind string.
-    // We always resolve to a hex value so Tailwind purging cannot affect us.
-    const colorKey = member.avatar?.bgColor || "indigo";
-    const bgHex = getAvatarColorHex(colorKey);
+    // Always resolve via the shared single-source-of-truth helper so avatar,
+    // stats charts, tables, and pickers stay 100% consistent.
+    const bgHex = getMemberColorHex(member);
 
     // Calculate initials: first letter of first two words, or first two chars of the name
     const nameParts = (member.name || "??").trim().split(/\s+/);

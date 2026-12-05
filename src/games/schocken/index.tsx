@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DEFAULT_CLUB_RULESET } from "@/lib/defaultRuleset";
+import { getMemberColorHex } from "@/lib/avatarColors";
 import { pointDocId, placementPoints, assignRanks } from "@/lib/seasonPoints";
 import type { GamePlugin, PenaltyProposal, RankingEntry, ScorecardComponentProps, UniversalGameSession } from "@/games/types";
 import type { ClubRulesetConfig, GuestPlayer, Member } from "@/types";
@@ -192,6 +193,7 @@ function SchockenScorecard({ session, members, isFullscreen }: ScorecardComponen
                 name: m?.name || g?.name || "Spieler",
                 isGuest: !!g,
                 hostMemberId: g?.hostMemberId,
+                colorHex: m ? getMemberColorHex(m) : null,
             };
         });
     }, [orderedPlayerIds, members, session.guests]);
@@ -824,6 +826,12 @@ function SchockenScorecard({ session, members, isFullscreen }: ScorecardComponen
                             <div className="flex items-start justify-between gap-2">
                                 <div>
                                     <div className="flex items-center gap-2">
+                                        {player.colorHex && (
+                                            <span
+                                                className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                                style={{ backgroundColor: player.colorHex }}
+                                            />
+                                        )}
                                         <h4 className="font-bold text-base">{player.name}</h4>
                                         {player.isGuest && (
                                             <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400">

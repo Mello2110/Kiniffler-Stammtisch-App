@@ -2,11 +2,12 @@
 
 import { useState, useEffect } from "react";
 import { X, Loader2, User, Save, KeyRound, ChevronDown, ChevronUp } from "lucide-react";
-import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc, getDocs, updateDoc } from "firebase/firestore";
 import { reauthenticateWithCredential, EmailAuthProvider, updatePassword } from "firebase/auth";
 import { db, auth } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 import { useClub } from "@/contexts/ClubContext";
+import { getMemberColorKey } from "@/lib/avatarColors";
 import type { Member } from "@/types";
 import { MemberAvatar } from "@/components/common/MemberAvatar";
 import { AvatarPicker } from "./AvatarPicker";
@@ -26,12 +27,13 @@ interface ProfileModalProps {
 
 export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
     const { user } = useAuth();
-    const { clubId, clubDoc } = useClub();
+    const { clubId, clubDoc, clubCollection } = useClub();
 
     // --- State ---
     const [isLoading, setIsLoading] = useState(true);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [member, setMember] = useState<Member | null>(null);
+    const [usedColors, setUsedColors] = useState<Record<string, string[]>>({});
     const [error, setError] = useState<string | null>(null);
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -58,15 +60,27 @@ export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
             }
 
             try {
-                const docRef = clubDoc("members", user.uid);
-                const docSnap = await getDoc(docRef);
+                const [docSnap, membersSnap] = await Promise.all([
+                    getDoc(clubDoc("members", user.uid)),
+                    getDocs(clubCollection("members")),
+                ]);
+
+                const colorMap: Record<string, string[]> = {};
+                membersSnap.docs.forEach((d) => {
+                    if (d.id === user.uid) return;
+                    const mData = d.data() as Member;
+                    const key = getMemberColorKey({ id: d.id, avatar: mData.avatar });
+                    if (!colorMap[key]) colorMap[key] = [];
+                    colorMap[key].push(mData.name || "Mitglied");
+                });
+                setUsedColors(colorMap);
 
                 if (docSnap.exists()) {
                     const data = docSnap.data() as Member;
                     setMember({ ...data, id: docSnap.id });
                     setName(data.name || "");
                     setAvatarIcon(data.avatar?.icon || "");
-                    setAvatarColor(data.avatar?.bgColor || "indigo");
+                    setAvatarColor(getMemberColorKey({ id: docSnap.id, avatar: data.avatar }));
                 } else {
                     setError("Profil nicht gefunden");
                 }
@@ -84,7 +98,7 @@ export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
             setSuccessMessage(null);
             fetchMemberData();
         }
-    }, [user, isOpen, clubId, clubDoc]);
+    }, [user, isOpen, clubId, clubDoc, clubCollection]);
 
     // --- Handlers ---
     const handleAvatarSelect = async (icon: string, bgColor: string) => {
@@ -228,7 +242,7 @@ export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
                             {/* Avatar Section */}
                             <div className="flex flex-col items-center gap-3">
                                 <MemberAvatar
-                                    member={{ avatar: { icon: avatarIcon, bgColor: avatarColor }, name }}
+                                    member={{ id: user?.uid, avatar: { icon: avatarIcon, bgColor: avatarColor }, name }}
                                     size="lg"
                                 />
                                 <button
@@ -380,6 +394,7 @@ export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
                     currentIcon={avatarIcon}
                     currentColor={avatarColor}
                     memberName={name}
+                    usedColors={usedColors}
                     onSelect={handleAvatarSelect}
                     onClose={() => setShowAvatarPicker(false)}
                 />

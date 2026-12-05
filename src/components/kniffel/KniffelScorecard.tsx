@@ -9,6 +9,7 @@ import { useClub } from "@/contexts/ClubContext";
 import { triggerHaptic } from "@/lib/haptics";
 import { DEFAULT_CLUB_RULESET } from "@/lib/defaultRuleset";
 import { placementPoints as calcPlacementPoints } from "@/lib/seasonPoints";
+import { getMemberColorHex } from "@/lib/avatarColors";
 import { ArrowUpDown, ArrowUp, ArrowDown, X, ChevronDown, AlertCircle, GripVertical, Maximize, Minimize, Dice1, Dice2, Dice3, Dice4, Dice5, Dice6, Dices, Route, Signpost, Home, TrendingUp, ArrowUpRight, Star, Shuffle, Sigma } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Toast, useToast } from "@/components/common/Toast";
@@ -71,9 +72,12 @@ function SortablePlayerHeader({ player, isReorderMode, isFullscreen, isActive, d
         isDragging
     } = useSortable({ id: player.id, disabled: !isReorderMode });
 
+    const playerColorHex = isMember(player) ? getMemberColorHex(player) : null;
+
     const style = {
         transform: CSS.Transform.toString(transform),
         transition,
+        ...(playerColorHex ? { borderTop: `3px solid ${playerColorHex}` } : {}),
     };
 
     return (
@@ -97,10 +101,18 @@ function SortablePlayerHeader({ player, isReorderMode, isFullscreen, isActive, d
                         <GripVertical className="h-4 w-4 text-primary" />
                     </div>
                 )}
-                <span
-                    title={player.name}
-                    className="block truncate w-full text-center text-xs sm:text-sm font-bold"
-                >{player.name}</span>
+                <div className="flex items-center justify-center gap-1.5 w-full min-w-0">
+                    {playerColorHex && (
+                        <span
+                            className="inline-block w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: playerColorHex }}
+                        />
+                    )}
+                    <span
+                        title={player.name}
+                        className="block truncate text-center text-xs sm:text-sm font-bold"
+                    >{player.name}</span>
+                </div>
                 {isGuest(player) && (
                     <span className="text-[10px] px-1.5 py-0.5 bg-amber-500/20 text-amber-400 rounded-full border border-amber-500/30">
                         {dict.kniffel.guestLabel}

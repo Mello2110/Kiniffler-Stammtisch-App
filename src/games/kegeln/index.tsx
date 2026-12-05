@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DEFAULT_CLUB_RULESET } from "@/lib/defaultRuleset";
+import { getMemberColorHex } from "@/lib/avatarColors";
 import { pointDocId, placementPoints, assignRanks } from "@/lib/seasonPoints";
 import type { GamePlugin, PenaltyProposal, RankingEntry, ScorecardComponentProps, UniversalGameSession } from "@/games/types";
 import type { ClubRulesetConfig, GuestPlayer, Member } from "@/types";
@@ -153,6 +154,7 @@ function KegelnScorecard({ session, members, isFullscreen }: ScorecardComponentP
                 name: m?.name || g?.name || "Kegler",
                 isGuest: !!g,
                 hostMemberId: g?.hostMemberId,
+                colorHex: m ? getMemberColorHex(m) : null,
             };
         });
     }, [orderedPlayerIds, members, session.guests]);
@@ -738,6 +740,12 @@ function KegelnScorecard({ session, members, isFullscreen }: ScorecardComponentP
                                     >
                                         <td className="px-4 py-3 font-bold sticky left-0 z-10 bg-secondary border-r border-white/10 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.5)] whitespace-nowrap">
                                             <div className="flex items-center gap-2">
+                                                {p.colorHex && (
+                                                    <span
+                                                        className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                                        style={{ backgroundColor: p.colorHex }}
+                                                    />
+                                                )}
                                                 <span>{p.name}</span>
                                                 {isPudelKing && (
                                                     <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/30 font-bold">

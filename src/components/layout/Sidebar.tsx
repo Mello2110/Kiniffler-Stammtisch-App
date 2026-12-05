@@ -4,8 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
-import { useState, useEffect, useRef } from "react";
-import { getDoc } from "firebase/firestore";
+import { useState, useEffect, useRef, useMemo } from "react";
 import {
     LayoutDashboard,
     Calendar,
@@ -15,7 +14,6 @@ import {
     LogOut,
     Settings,
     DollarSign,
-    UserCircle,
     Beer,
     MessageSquarePlus,
     Dice5,
@@ -27,7 +25,10 @@ import {
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useClub } from "@/contexts/ClubContext";
 import { useTitle } from "@/contexts/TitleContext";
+import { useFirestoreDocument } from "@/hooks/useFirestoreDocument";
 import { ClubLogo } from "@/components/common/ClubLogo";
+import { MemberAvatar } from "@/components/common/MemberAvatar";
+import type { Member } from "@/types";
 
 interface SidebarProps {
     className?: string;
@@ -44,9 +45,13 @@ export function Sidebar({ className, collapsed = false, onToggleCollapse }: Side
 
     const [editValue, setEditValue] = useState(title);
     const [isEditing, setIsEditing] = useState(false);
-    const [memberName, setMemberName] = useState<string>("");
-    const [showEmail, setShowEmail] = useState(true);
     const touchStartX = useRef<number | null>(null);
+
+    const memberDocRef = useMemo(
+        () => (user?.uid && clubId ? clubDoc("members", user.uid) : null),
+        [user?.uid, clubId, clubDoc]
+    );
+    const { data: currentMember } = useFirestoreDocument<Member>(memberDocRef);
 
     const handleTouchStart = (e: React.TouchEvent) => {
         touchStartX.current = e.touches[0]?.clientX ?? null;
@@ -68,24 +73,6 @@ export function Sidebar({ className, collapsed = false, onToggleCollapse }: Side
     useEffect(() => {
         setEditValue(title);
     }, [title]);
-
-    useEffect(() => {
-        const fetchMemberData = async () => {
-            if (user?.uid) {
-                try {
-                    const docRef = clubDoc("members", user.uid);
-                    const docSnap = await getDoc(docRef);
-                    if (docSnap.exists()) {
-                        const data = docSnap.data();
-                        setMemberName(data.name || "Member");
-                    }
-                } catch (error) {
-                    console.error("Error fetching member data:", error);
-                }
-            }
-        };
-        fetchMemberData();
-    }, [user, clubId, clubDoc]);
 
     const handleSave = () => {
         const newTitle = editValue.trim() || "Stammtisch";
@@ -248,14 +235,18 @@ export function Sidebar({ className, collapsed = false, onToggleCollapse }: Side
                 <div className={cn("grid gap-1 pt-1", collapsed ? "grid-cols-1" : "grid-cols-2")}>
                     <Link
                         href="/profile"
-                        title={collapsed ? "Profil" : undefined}
+                        title={collapsed ? (currentMember?.name || "Profil") : undefined}
                         aria-label="Profil"
                         className={cn(
                             "flex items-center justify-center rounded-xl py-2 text-xs font-semibold text-muted-foreground transition-all hover:bg-muted hover:text-foreground min-h-[40px]",
                             collapsed ? "px-0" : "gap-2 px-2.5"
                         )}
                     >
-                        <User className="h-4 w-4 shrink-0" />
+                        {currentMember ? (
+                            <MemberAvatar member={currentMember} size="sm" className="h-5 w-5 text-[9px]" />
+                        ) : (
+                            <User className="h-4 w-4 shrink-0" />
+                        )}
                         {!collapsed && <span>Profil</span>}
                     </Link>
 

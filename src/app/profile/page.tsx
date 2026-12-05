@@ -1,13 +1,15 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Loader2, User, Save, KeyRound, ChevronDown, ChevronUp, ArrowLeft, Trash2 } from "lucide-react";
-import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc, updateDoc, query } from "firebase/firestore";
 import { reauthenticateWithCredential, EmailAuthProvider, updatePassword, signOut } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
 import { db, auth, functions } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 import { useClub } from "@/contexts/ClubContext";
+import { useFirestoreQuery } from "@/hooks/useFirestoreQuery";
+import { getMemberColorKey } from "@/lib/avatarColors";
 import { useRouter } from "next/navigation";
 import type { Member } from "@/types";
 import { MemberAvatar } from "@/components/common/MemberAvatar";
@@ -21,8 +23,25 @@ import { DeleteConfirmationModal } from "@/components/common/DeleteConfirmationM
 
 function ProfilePageContent() {
     const { user } = useAuth();
-    const { clubId, clubDoc } = useClub();
+    const { clubId, clubDoc, clubCollection } = useClub();
     const router = useRouter();
+
+    const qClubMembers = useMemo(
+        () => (clubId ? query(clubCollection("members")) : null),
+        [clubId, clubCollection]
+    );
+    const { data: clubMembers } = useFirestoreQuery<Member>(qClubMembers);
+
+    const usedColors = useMemo(() => {
+        const map: Record<string, string[]> = {};
+        clubMembers.forEach((m) => {
+            if (m.id === user?.uid) return;
+            const key = getMemberColorKey(m);
+            if (!map[key]) map[key] = [];
+            map[key].push(m.name);
+        });
+        return map;
+    }, [clubMembers, user?.uid]);
 
     // --- State ---
     const [isLoading, setIsLoading] = useState(true);
@@ -69,7 +88,7 @@ function ProfilePageContent() {
                     setPaypalName(data.paypalName || "");
                     setPaypalEmail(data.paypalEmail || "");
                     setAvatarIcon(data.avatar?.icon || "");
-                    setAvatarColor(data.avatar?.bgColor || "indigo");
+                    setAvatarColor(getMemberColorKey({ id: docSnap.id, avatar: data.avatar }));
                 } else {
                     setError("Profil nicht gefunden");
                 }
@@ -231,7 +250,7 @@ function ProfilePageContent() {
                     <div className="p-8 border-b bg-gradient-to-br from-primary/5 to-transparent">
                         <div className="flex flex-col sm:flex-row items-center gap-6">
                             <MemberAvatar
-                                member={{ avatar: { icon: avatarIcon, bgColor: avatarColor }, name }}
+                                member={{ id: user?.uid, avatar: { icon: avatarIcon, bgColor: avatarColor }, name }}
                                 size="lg"
                                 className="h-24 w-24 text-4xl"
                             />
@@ -429,6 +448,7 @@ function ProfilePageContent() {
                     currentIcon={avatarIcon}
                     currentColor={avatarColor}
                     memberName={name}
+                    usedColors={usedColors}
                     onSelect={handleAvatarSelect}
                     onClose={() => setShowAvatarPicker(false)}
                 />
