@@ -735,17 +735,41 @@ export const migrateLedgerHttp = onRequest({ timeoutSeconds: 300 }, async (req, 
 
 
 export const checkBalancesHttp = onRequest({ timeoutSeconds: 300 }, async (req, res) => {
-    const ledgers = await db.collection('ledger_entries').get();
-    const members = await db.collection('members').get();
-    
+    const clubId = typeof req.query.clubId === 'string' && req.query.clubId.trim()
+        ? req.query.clubId.trim()
+        : 'club_original';
+
+    const clubRef = db.collection('clubs').doc(clubId);
+    const [clubLedgers, rootLedgers, members, donationsSnap, cashConfigSnap] = await Promise.all([
+        clubRef.collection('ledger_entries').get(),
+        clubId === 'club_original' ? db.collection('ledger_entries').get() : Promise.resolve(null),
+        clubRef.collection('members').get(),
+        clubRef.collection('donations').where('year', '==', 2026).where('month', '==', 11).get(),
+        clubRef.collection('config').doc('cash').get(),
+    ]);
+
+    const startingBalance = Number(cashConfigSnap.data()?.startingBalance || 0);
     const balances: { [uid: string]: number } = {};
     const details: { [uid: string]: any[] } = {};
+    let realCashFlowSum = 0;
+    const systemEntriesDec: any[] = [];
+    const needsReviewEntries: any[] = [];
 
-    ledgers.forEach(d => {
-        const data = d.data();
-        balances[data.userId] = (balances[data.userId] || 0) + data.amount;
+    clubLedgers.forEach(d => {
+        const data = { id: d.id, ...d.data() } as any;
+        const amt = Number(data.amount) || 0;
+        balances[data.userId] = (balances[data.userId] || 0) + amt;
         if (!details[data.userId]) details[data.userId] = [];
         details[data.userId].push(data);
+        if (data.type === 'paypal_deposit' || data.type === 'paypal_withdrawal') {
+            realCashFlowSum += amt;
+        }
+        if (data.userId === 'system' && String(data.date || '').startsWith('2026-12')) {
+            systemEntriesDec.push(data);
+        }
+        if (data.needsReview === true || data.assignmentStatus === 'unassigned_review') {
+            needsReviewEntries.push(data);
+        }
     });
 
     const mdata: any = {};
@@ -753,13 +777,134 @@ export const checkBalancesHttp = onRequest({ timeoutSeconds: 300 }, async (req, 
     let posSum = 0;
 
     members.forEach(m => {
-        const bal = balances[m.id] || 0;
+        const bal = Math.round((balances[m.id] || 0) * 100) / 100;
         if (bal < 0) negSum += Math.abs(bal);
         if (bal > 0) posSum += bal;
-        mdata[m.data().name] = { balance: bal, entries: details[m.id] };
+        mdata[m.data().name] = {
+            uid: m.id,
+            balance: bal,
+            decEntries: (details[m.id] || []).filter(e => String(e.date || '').startsWith('2026-12')),
+        };
     });
 
-    res.json({ negSum, posSum, mdata });
+    const realCashBalance = Math.round((startingBalance + realCashFlowSum) * 100) / 100;
+    const netTreasuryBalance = Math.round((realCashBalance - posSum) * 100) / 100;
+
+    const memberNameById: Record<string, string> = {};
+    members.forEach(m => { memberNameById[m.id] = m.data().name; });
+
+    const decemberDonations = donationsSnap.docs.map(d => {
+        const data = d.data();
+        return {
+            id: d.id,
+            userId: data.userId,
+            memberName: memberNameById[data.userId] || data.userId,
+            amount: data.amount,
+            month: data.month,
+            year: data.year,
+        };
+    });
+
+    res.json({
+        clubId,
+        startingBalance,
+        realCashBalance,
+        totalPositiveMemberBalance: Math.round(posSum * 100) / 100,
+        totalOutstanding: Math.round(negSum * 100) / 100,
+        netTreasuryBalance,
+        clubLedgerCount: clubLedgers.size,
+        rootLedgerCount: rootLedgers ? rootLedgers.size : null,
+        decemberDonations,
+        systemEntriesDec,
+        needsReviewCount: needsReviewEntries.length,
+        mdata,
+    });
+});
+
+export const syncMonthDonationsToLedger = onRequest({ timeoutSeconds: 120 }, async (req, res) => {
+    if (req.method !== 'POST') {
+        res.status(405).json({ error: 'Method Not Allowed' });
+        return;
+    }
+
+    const expectedKey = String(process.env.IMAP_PASSWORD || '').trim();
+    const providedKey = String(req.headers['x-admin-key'] || '').trim();
+    if (!expectedKey || providedKey !== expectedKey) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+    }
+
+    const clubId = typeof req.body?.clubId === 'string' && req.body.clubId.trim()
+        ? req.body.clubId.trim()
+        : 'club_original';
+    const year = Number(req.body?.year ?? 2026);
+    const month = Number(req.body?.month ?? 11); // 0-indexed (11 = December)
+
+    if (!Number.isInteger(year) || !Number.isInteger(month) || month < 0 || month > 11) {
+        res.status(400).json({ error: 'Valid integer year and month (0-11) required.' });
+        return;
+    }
+
+    const monthNamesDe = [
+        'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
+        'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'
+    ];
+
+    const clubRef = db.collection('clubs').doc(clubId);
+    const donationsSnap = await clubRef.collection('donations')
+        .where('year', '==', year)
+        .where('month', '==', month)
+        .get();
+
+    const batch = db.batch();
+    const synced: any[] = [];
+    const bookingDateIso = typeof req.body?.dateIso === 'string' && req.body.dateIso.trim()
+        ? req.body.dateIso.trim()
+        : new Date().toISOString();
+    const bookingTs = admin.firestore.Timestamp.fromDate(new Date(bookingDateIso));
+
+    for (const dDoc of donationsSnap.docs) {
+        const data = dDoc.data();
+        const amount = Math.round((Number(data.amount) || 0) * 100) / 100;
+        const compositeId = dDoc.id;
+        const ledgerDocId = `donation_${compositeId}`;
+        const clubLedgerRef = clubRef.collection('ledger_entries').doc(ledgerDocId);
+
+        if (amount <= 0) {
+            batch.delete(clubLedgerRef);
+            if (clubId === 'club_original') {
+                batch.delete(db.collection('ledger_entries').doc(ledgerDocId));
+            }
+            continue;
+        }
+
+        const existingSnap = await clubLedgerRef.get();
+        const existingData = existingSnap.exists ? existingSnap.data() : null;
+
+        const payload = {
+            id: ledgerDocId,
+            userId: data.userId,
+            amount: -amount,
+            type: 'donation',
+            description: `Spendenwürfeln ${monthNamesDe[month]} ${year}`,
+            date: existingData?.date || bookingDateIso,
+            createdAt: existingData?.createdAt || bookingTs,
+            linkedDocId: compositeId,
+            assignmentStatus: 'matched',
+            needsReview: false,
+            source: 'manual_treasurer',
+        };
+
+        batch.set(clubLedgerRef, payload);
+        if (clubId === 'club_original') {
+            batch.set(db.collection('ledger_entries').doc(ledgerDocId), payload);
+        }
+
+        synced.push({ compositeId, ledgerDocId, userId: data.userId, amount: -amount });
+    }
+
+    await batch.commit();
+    res.json({ success: true, clubId, year, month, syncedCount: synced.length, synced });
 });
 
 export const fixLegacyDepositsV2 = onRequest({ timeoutSeconds: 300 }, async (req, res) => {

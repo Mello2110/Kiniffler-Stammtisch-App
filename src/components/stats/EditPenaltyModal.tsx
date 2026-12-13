@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { X, Loader2, DollarSign } from "lucide-react";
-import { doc, updateDoc } from "firebase/firestore";
+import { collection, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useClub } from "@/contexts/ClubContext";
 import type { Member, Penalty } from "@/types";
@@ -15,7 +15,7 @@ interface EditPenaltyModalProps {
 }
 
 export function EditPenaltyModal({ penalty, members, onClose }: EditPenaltyModalProps) {
-    const { clubId, clubDoc } = useClub();
+    const { clubId, clubCollection, clubDoc } = useClub();
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     // Form State
@@ -54,6 +54,25 @@ export function EditPenaltyModal({ penalty, members, onClose }: EditPenaltyModal
             await updateDoc(ref, updateData);
             if (clubId === "club_original") {
                 await updateDoc(doc(db, "penalties", penalty.id), updateData).catch(() => {});
+            }
+
+            // Sync linked ledger entry so member balances immediately reflect edited penalty amount/member
+            const parsedAmount = Math.round(parseFloat(amount) * 100) / 100;
+            const syncPenaltyLedgers = async (colRef: ReturnType<typeof clubCollection>) => {
+                const snap = await getDocs(query(colRef, where("linkedDocId", "==", penalty.id)));
+                await Promise.all(
+                    snap.docs.map((ledgerDoc) =>
+                        updateDoc(ledgerDoc.ref, {
+                            userId: selectedMember,
+                            amount: -Math.abs(parsedAmount),
+                            description: `Strafe: ${reason}`,
+                        }).catch(() => {})
+                    )
+                );
+            };
+            await syncPenaltyLedgers(clubCollection("ledger_entries"));
+            if (clubId === "club_original") {
+                await syncPenaltyLedgers(collection(db, "ledger_entries"));
             }
 
             // Reconcile in background (non-blocking)

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { X, DollarSign, Calendar } from "lucide-react";
-import { doc, updateDoc } from "firebase/firestore";
+import { collection, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useClub } from "@/contexts/ClubContext";
 import type { Expense, Member } from "@/types";
@@ -18,7 +18,7 @@ interface EditExpenseModalProps {
 }
 
 export function EditExpenseModal({ expense, members, onClose }: EditExpenseModalProps) {
-    const { clubId, clubDoc } = useClub();
+    const { clubId, clubCollection, clubDoc } = useClub();
     // ============================================
     // STATE
     // ============================================
@@ -43,9 +43,10 @@ export function EditExpenseModal({ expense, members, onClose }: EditExpenseModal
         setIsSubmitting(true);
         try {
             const oldMemberId = expense.memberId;
+            const parsedAmount = Math.round(parseFloat(amount) * 100) / 100;
             const payload = {
-                description: desc,
-                amount: parseFloat(amount),
+                description: desc.trim(),
+                amount: parsedAmount,
                 date,
                 memberId: selectedMemberId,
                 memberName: member.name,
@@ -54,6 +55,34 @@ export function EditExpenseModal({ expense, members, onClose }: EditExpenseModal
             await updateDoc(clubDoc("expenses", expense.id), payload);
             if (clubId === "club_original") {
                 await updateDoc(doc(db, "expenses", expense.id), payload).catch(() => {});
+            }
+
+            // Sync linked ledger entries (member credit + system outflow) so balances update immediately
+            const syncLinkedLedgers = async (colRef: ReturnType<typeof clubCollection>) => {
+                const snap = await getDocs(query(colRef, where("linkedDocId", "==", expense.id)));
+                await Promise.all(
+                    snap.docs.map((ledgerDoc) => {
+                        const lData = ledgerDoc.data() as { userId?: string };
+                        if (lData.userId === "system") {
+                            return updateDoc(ledgerDoc.ref, {
+                                amount: -parsedAmount,
+                                description: `Kassenabgang: ${desc.trim()} (${member.name})`,
+                                date,
+                            }).catch(() => {});
+                        }
+                        return updateDoc(ledgerDoc.ref, {
+                            userId: selectedMemberId,
+                            amount: parsedAmount,
+                            description: `Ausgabe: ${desc.trim()}`,
+                            date,
+                        }).catch(() => {});
+                    })
+                );
+            };
+
+            await syncLinkedLedgers(clubCollection("ledger_entries"));
+            if (clubId === "club_original") {
+                await syncLinkedLedgers(collection(db, "ledger_entries"));
             }
 
             // Reconcile in background (non-blocking)

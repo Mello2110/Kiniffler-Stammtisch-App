@@ -123,7 +123,7 @@ export function ExpensesTable({ onEdit, canManage, members }: ExpensesTableProps
                     linkedDocId: expenseRef.id,
                 };
                 // 2. Positive ledger entry for the member
-                await addDoc(clubCollection("ledger_entries"), memberLedgerPayload);
+                const memberLedgerRef = await addDoc(clubCollection("ledger_entries"), memberLedgerPayload);
 
                 const sysLedgerPayload = {
                     userId: "system",
@@ -135,12 +135,12 @@ export function ExpensesTable({ onEdit, canManage, members }: ExpensesTableProps
                     linkedDocId: expenseRef.id,
                 };
                 // 3. Negative ledger entry for system
-                await addDoc(clubCollection("ledger_entries"), sysLedgerPayload);
+                const sysLedgerRef = await addDoc(clubCollection("ledger_entries"), sysLedgerPayload);
 
                 if (clubId === "club_original") {
                     await setDoc(doc(db, "expenses", expenseRef.id), expensePayload).catch(() => {});
-                    await addDoc(collection(db, "ledger_entries"), memberLedgerPayload).catch(() => {});
-                    await addDoc(collection(db, "ledger_entries"), sysLedgerPayload).catch(() => {});
+                    await setDoc(doc(db, "ledger_entries", memberLedgerRef.id), memberLedgerPayload).catch(() => {});
+                    await setDoc(doc(db, "ledger_entries", sysLedgerRef.id), sysLedgerPayload).catch(() => {});
                 }
             }
 
@@ -167,6 +167,10 @@ export function ExpensesTable({ onEdit, canManage, members }: ExpensesTableProps
             // Then delete the expense itself
             await deleteDoc(clubDoc("expenses", deletingExpense.id));
             if (clubId === "club_original") {
+                const rootLedgerSnap = await getDocs(
+                    query(collection(db, "ledger_entries"), where("linkedDocId", "==", deletingExpense.id))
+                );
+                await Promise.all(rootLedgerSnap.docs.map(docSnap => deleteDoc(docSnap.ref).catch(() => {})));
                 await deleteDoc(doc(db, "expenses", deletingExpense.id)).catch(() => {});
             }
             setDeletingExpense(null);

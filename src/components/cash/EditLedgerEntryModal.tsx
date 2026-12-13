@@ -73,6 +73,19 @@ export function EditLedgerEntryModal({ entry, members = [], onClose }: EditLedge
                         reason: description
                     }).catch(() => {});
                 }
+            } else if (entry.type === 'donation' && entry.linkedDocId) {
+                const donationRef = clubDoc("donations", entry.linkedDocId);
+                const donationSnap = await getDoc(donationRef);
+                if (donationSnap.exists()) {
+                    await updateDoc(donationRef, {
+                        amount: Math.abs(parsedAmount)
+                    });
+                }
+                if (clubId === "club_original") {
+                    await updateDoc(doc(db, "donations", entry.linkedDocId), {
+                        amount: Math.abs(parsedAmount)
+                    }).catch(() => {});
+                }
             }
 
             if (entry.userId && entry.userId !== "system") {

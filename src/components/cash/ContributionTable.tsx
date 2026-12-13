@@ -1,10 +1,21 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Check, X, Loader2 } from "lucide-react";
-import { collection, query, where, getDocs, doc, setDoc, deleteDoc } from "firebase/firestore";
+import { useState, useMemo } from "react";
+import { Check, Loader2 } from "lucide-react";
+import {
+    collection,
+    query,
+    where,
+    getDocs,
+    doc,
+    setDoc,
+    deleteDoc,
+    serverTimestamp
+} from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useClub } from "@/contexts/ClubContext";
+import { useFirestoreQuery } from "@/hooks/useFirestoreQuery";
+import { reconcileMemberBalance } from "@/lib/reconciliation";
 import { cn } from "@/lib/utils";
 import type { Member, Contribution } from "@/types";
 
@@ -16,36 +27,54 @@ interface ContributionTableProps {
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_NAMES_DE = [
+    "Januar", "Februar", "März", "April", "Mai", "Juni",
+    "Juli", "August", "September", "Oktober", "November", "Dezember"
+];
 
-export function ContributionTable({ members, currentYear, currentUserId, canManage }: ContributionTableProps) {
-    const { clubId, clubCollection, clubDoc } = useClub();
-    const [contributions, setContributions] = useState<Contribution[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
+export function ContributionTable({ members, currentYear, canManage }: ContributionTableProps) {
+    const { clubId, club, clubCollection, clubDoc } = useClub();
     const [togglingId, setTogglingId] = useState<string | null>(null);
 
-    useEffect(() => {
-        const fetchContributions = async () => {
-            const q = query(clubCollection("contributions"), where("year", "==", currentYear));
-            const snapshot = await getDocs(q);
-            const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Contribution));
-            setContributions(data);
-            setIsLoading(false);
-        };
-        fetchContributions();
-    }, [clubId, clubCollection, currentYear]);
+    const qContributions = useMemo(
+        () => query(clubCollection("contributions"), where("year", "==", currentYear)),
+        [clubCollection, currentYear]
+    );
+    const { data: contributions, loading: isLoading } = useFirestoreQuery<Contribution>(qContributions);
+
+    const monthlyAmountEur =
+        typeof club?.paymentConfig?.monthlyContributionEur === "number"
+            ? club.paymentConfig.monthlyContributionEur
+            : 15;
 
     const toggleContribution = async (memberId: string, monthIndex: number) => {
-        const existing = contributions.find(c => c.userId === memberId && c.month === monthIndex && c.year === currentYear);
+        if (!canManage) return;
+        const existing = contributions.find(
+            c => c.userId === memberId && c.month === monthIndex && c.year === currentYear
+        );
         const compositeId = `${memberId}_${currentYear}_${monthIndex}`;
+        const ledgerDocId = `contrib_${compositeId}`;
 
         setTogglingId(compositeId);
         try {
             if (existing && existing.isPaid) {
+                // 1. Delete contribution doc
                 await deleteDoc(clubDoc("contributions", existing.id));
                 if (clubId === "club_original") {
                     await deleteDoc(doc(db, "contributions", existing.id)).catch(() => {});
                 }
-                setContributions(prev => prev.filter(c => c.id !== existing.id));
+
+                // 2. Delete linked ledger entries (both deterministic and legacy cron-created)
+                const clubLedgerSnap = await getDocs(
+                    query(clubCollection("ledger_entries"), where("linkedDocId", "==", compositeId))
+                );
+                await Promise.all(clubLedgerSnap.docs.map(d => deleteDoc(d.ref).catch(() => {})));
+                if (clubId === "club_original") {
+                    const rootLedgerSnap = await getDocs(
+                        query(collection(db, "ledger_entries"), where("linkedDocId", "==", compositeId))
+                    );
+                    await Promise.all(rootLedgerSnap.docs.map(d => deleteDoc(d.ref).catch(() => {})));
+                }
             } else {
                 const newContrib: Contribution = {
                     id: compositeId,
@@ -58,8 +87,35 @@ export function ContributionTable({ members, currentYear, currentUserId, canMana
                 if (clubId === "club_original") {
                     await setDoc(doc(db, "contributions", compositeId), newContrib).catch(() => {});
                 }
-                setContributions(prev => [...prev, newContrib]);
+
+                // Create ledger entry if none exists yet for this month's contribution
+                if (monthlyAmountEur > 0) {
+                    const existingLedgerSnap = await getDocs(
+                        query(clubCollection("ledger_entries"), where("linkedDocId", "==", compositeId))
+                    );
+                    if (existingLedgerSnap.empty) {
+                        const firstOfMonthIso = new Date(Date.UTC(currentYear, monthIndex, 1, 12, 0, 0)).toISOString();
+                        const ledgerPayload = {
+                            id: ledgerDocId,
+                            userId: memberId,
+                            amount: -monthlyAmountEur,
+                            type: "contribution" as const,
+                            description: `Monatsbeitrag ${MONTH_NAMES_DE[monthIndex]} ${currentYear}`,
+                            date: firstOfMonthIso,
+                            createdAt: serverTimestamp(),
+                            linkedDocId: compositeId,
+                            assignmentStatus: "matched" as const,
+                            needsReview: false,
+                            source: "manual_treasurer" as const,
+                        };
+                        await setDoc(clubDoc("ledger_entries", ledgerDocId), ledgerPayload);
+                        if (clubId === "club_original") {
+                            await setDoc(doc(db, "ledger_entries", ledgerDocId), ledgerPayload).catch(() => {});
+                        }
+                    }
+                }
             }
+            reconcileMemberBalance(memberId, clubId).catch(console.error);
         } catch (error) {
             console.error("Error toggling contribution:", error);
         } finally {
@@ -67,7 +123,14 @@ export function ContributionTable({ members, currentYear, currentUserId, canMana
         }
     };
 
-    if (isLoading) return <div className="p-4 text-center"><Loader2 className="animate-spin inline-block mr-2" />Loading...</div>;
+    if (isLoading) {
+        return (
+            <div className="p-4 text-center">
+                <Loader2 className="animate-spin inline-block mr-2" />
+                Lade Beiträge...
+            </div>
+        );
+    }
 
     return (
         <div className="w-full rounded-xl border bg-card shadow-sm overflow-hidden overflow-x-auto">
@@ -91,8 +154,9 @@ export function ContributionTable({ members, currentYear, currentUserId, canMana
                                 const isToggling = togglingId === `${member.id}_${currentYear}_${monthIndex}`;
 
                                 return (
-                                    <td key={monthIndex} className="p-0 text-center border-r border-b first:border-l"> {/* Added borders */}
+                                    <td key={monthIndex} className="p-0 text-center border-r border-b first:border-l">
                                         <button
+                                            type="button"
                                             onClick={() => toggleContribution(member.id, monthIndex)}
                                             disabled={isToggling || !canManage}
                                             title={!canManage ? "Nur für Admins/Kassenwart" : undefined}
