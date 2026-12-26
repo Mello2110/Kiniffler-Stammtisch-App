@@ -8,7 +8,7 @@ import {
     Trophy,
     Wallet,
     Calendar,
-    Settings
+    LayoutGrid
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { triggerHaptic } from "@/lib/haptics";
@@ -52,7 +52,7 @@ export function MobileBottomNav() {
         {
             label: "Club",
             href: "/options",
-            icon: Settings,
+            icon: LayoutGrid,
             match: (p: string) => p.startsWith("/options") || p.startsWith("/members") || p.startsWith("/gallery") || p.startsWith("/profile") || p.startsWith("/feedback"),
         },
     ];
@@ -60,9 +60,9 @@ export function MobileBottomNav() {
     return (
         <nav
             aria-label="Mobile Navigation"
-            className="fixed bottom-0 left-0 right-0 z-40 lg:hidden border-t border-white/10 bg-background/85 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
+            className="fixed bottom-0 left-0 right-0 z-40 xl:hidden border-t border-white/10 bg-background/85 backdrop-blur-xl pb-[env(safe-area-inset-bottom)] md:bottom-4 md:left-1/2 md:right-auto md:-translate-x-1/2 md:w-[calc(100%-2rem)] md:max-w-xl md:rounded-2xl md:border md:border-white/15 md:bg-card/85 md:shadow-2xl md:shadow-black/50 md:pb-0 transition-all"
         >
-            <div className="grid grid-cols-6 h-16 max-w-2xl mx-auto px-1">
+            <div className="grid grid-cols-6 h-16 max-w-2xl mx-auto px-1 md:px-2">
                 {tabs.map((tab) => {
                     const isActive = tab.match(pathname);
                     const Icon = tab.icon;
@@ -72,14 +72,14 @@ export function MobileBottomNav() {
                             href={tab.href}
                             onClick={() => triggerHaptic("tap")}
                             className={cn(
-                                "flex flex-col items-center justify-center gap-1 rounded-xl transition-all relative",
+                                "flex flex-col items-center justify-center gap-1 rounded-xl transition-all relative md:my-1",
                                 isActive
-                                    ? "text-primary font-bold"
-                                    : "text-muted-foreground hover:text-foreground"
+                                    ? "text-primary font-bold md:bg-primary/12"
+                                    : "text-muted-foreground hover:text-foreground md:hover:bg-white/[0.04]"
                             )}
                         >
                             {isActive && (
-                                <span className="absolute top-0 w-8 h-0.5 rounded-full bg-primary" />
+                                <span className="absolute top-0 md:hidden w-8 h-0.5 rounded-full bg-primary" />
                             )}
                             <Icon className={cn("h-5 w-5 transition-transform", isActive && "scale-110")} />
                             <span className="text-[10px] tracking-tight leading-none truncate max-w-full px-0.5">

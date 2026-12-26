@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { Loader2, User, Save, KeyRound, ChevronDown, ChevronUp, ArrowLeft, Trash2 } from "lucide-react";
+import { Loader2, User, Save, KeyRound, ChevronDown, ChevronUp, ArrowLeft, Trash2, LogOut } from "lucide-react";
 import { doc, getDoc, updateDoc, query } from "firebase/firestore";
 import { reauthenticateWithCredential, EmailAuthProvider, updatePassword, signOut } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
@@ -22,7 +22,7 @@ import { DeleteConfirmationModal } from "@/components/common/DeleteConfirmationM
 // ============================================
 
 function ProfilePageContent() {
-    const { user } = useAuth();
+    const { user, logout } = useAuth();
     const { clubId, clubDoc, clubCollection } = useClub();
     const router = useRouter();
 
@@ -227,20 +227,30 @@ function ProfilePageContent() {
     return (
         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-5 duration-700">
             {/* Header */}
-            <div className="flex items-center gap-4">
-                <button
-                    onClick={() => router.back()}
-                    className="p-2 hover:bg-muted rounded-xl transition-colors"
-                >
-                    <ArrowLeft className="h-5 w-5" />
-                </button>
-                <div>
-                    <h1 className="text-2xl font-bold flex items-center gap-2">
-                        <User className="h-6 w-6 text-primary" />
-                        Mein Profil
-                    </h1>
-                    <p className="text-sm text-muted-foreground">Bearbeite deine persönlichen Daten</p>
+            <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0">
+                    <button
+                        onClick={() => router.back()}
+                        className="hidden xl:flex p-2 hover:bg-muted rounded-xl transition-colors"
+                    >
+                        <ArrowLeft className="h-5 w-5" />
+                    </button>
+                    <div className="min-w-0">
+                        <h1 className="text-2xl font-bold flex items-center gap-2">
+                            <User className="h-6 w-6 text-primary shrink-0" />
+                            <span className="truncate">Mein Profil</span>
+                        </h1>
+                        <p className="text-sm text-muted-foreground">Bearbeite deine persönlichen Daten</p>
+                    </div>
                 </div>
+                <button
+                    type="button"
+                    onClick={() => logout()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2 text-red-400 hover:bg-red-500/20 transition-colors shrink-0 cursor-pointer"
+                >
+                    <LogOut className="h-4 w-4 shrink-0" />
+                    <span className="text-sm font-semibold">Abmelden</span>
+                </button>
             </div>
 
             {/* Main Content Card */}

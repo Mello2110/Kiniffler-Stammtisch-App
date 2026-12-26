@@ -28,7 +28,7 @@ function subscribeSidebar(callback: () => void) {
 function getSidebarSnapshot(): boolean {
     const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
     if (saved !== null) return saved === "true";
-    return window.innerWidth < 1024;
+    return window.innerWidth < 1280;
 }
 
 function getSidebarServerSnapshot(): boolean {
@@ -100,21 +100,21 @@ export function ClientLayout({ children }: { children: React.ReactNode }) {
                 ) : (
                     <div className="flex min-h-[100dvh] w-full max-w-full overflow-x-clip">
                         <Sidebar
-                            className="hidden lg:flex fixed inset-y-0 z-50"
+                            className="hidden xl:flex fixed inset-y-0 z-50"
                             collapsed={sidebarCollapsed}
                             onToggleCollapse={handleToggleSidebar}
                         />
                         <div
                             className={cn(
                                 "flex flex-1 flex-col min-w-0 max-w-full transition-all duration-300",
-                                sidebarCollapsed ? "lg:pl-[76px]" : "lg:pl-64"
+                                sidebarCollapsed ? "xl:pl-[76px]" : "xl:pl-64"
                             )}
                         >
                             <Navbar />
-                            <main className="flex-1 w-full max-w-7xl mx-auto p-3 sm:p-5 lg:p-8 lg:pt-[max(2rem,env(safe-area-inset-top))] pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10 min-w-0 overflow-x-clip">
+                            <main className="flex-1 w-full max-w-7xl mx-auto p-3 sm:p-5 lg:p-6 xl:p-8 xl:pt-[max(2rem,env(safe-area-inset-top))] pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-[calc(6.5rem+env(safe-area-inset-bottom))] xl:pb-10 min-w-0 overflow-x-clip">
                                 {children}
                             </main>
-                            <div className="hidden lg:block">
+                            <div className="hidden xl:block">
                                 <Footer />
                             </div>
                             <MobileBottomNav />
