@@ -61,6 +61,17 @@ export function ClientLayout({ children }: { children: React.ReactNode }) {
         for (const [prop, val] of Object.entries(cssVariables)) {
             root.style.setProperty(prop, val);
         }
+        // Keep iOS/Android status-bar theme-color synced with the solid dark header background
+        const bgHsl = cssVariables["--background"];
+        if (bgHsl) {
+            let meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+            if (!meta) {
+                meta = document.createElement("meta");
+                meta.name = "theme-color";
+                document.head.appendChild(meta);
+            }
+            meta.content = `hsl(${bgHsl})`;
+        }
     }, [club?.theme?.primaryColor, club?.theme?.accentColor]);
 
     useEffect(() => {
@@ -111,7 +122,7 @@ export function ClientLayout({ children }: { children: React.ReactNode }) {
                             )}
                         >
                             <Navbar />
-                            <main className="flex-1 w-full max-w-7xl mx-auto p-3 sm:p-5 lg:p-6 xl:p-8 xl:pt-[max(2rem,env(safe-area-inset-top))] pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-[calc(6.5rem+env(safe-area-inset-bottom))] xl:pb-10 min-w-0 overflow-x-clip">
+                            <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 lg:px-6 xl:px-8 kanpai-main-shell min-w-0 overflow-x-clip">
                                 {children}
                             </main>
                             <div className="hidden xl:block">

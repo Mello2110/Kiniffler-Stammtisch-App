@@ -233,6 +233,31 @@ h6 {
     min-height: 44px;
     min-width: 44px;
   }
+
+  /* Safe-area aware mobile/iPad header & main offsets (valid CSS calc spacing) */
+  .kanpai-mobile-header {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+    padding-bottom: 0.5rem;
+  }
+
+  .kanpai-main-shell {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 5rem);
+    padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 768px) {
+    .kanpai-main-shell {
+      padding-top: calc(env(safe-area-inset-top, 0px) + 5.75rem);
+      padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
+    }
+  }
+
+  @media (min-width: 1280px) {
+    .kanpai-main-shell {
+      padding-top: max(2rem, env(safe-area-inset-top, 0px));
+      padding-bottom: 2.5rem;
+    }
+  }
 }
 
 /* Mobile Optimization */
