@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -17,6 +18,12 @@ import { useLanguage } from "@/contexts/LanguageContext";
 export function MobileBottomNav() {
     const pathname = usePathname();
     const { language } = useLanguage();
+    const [pendingHref, setPendingHref] = useState<string | null>(null);
+
+    // Clear optimistic active state once navigation completes
+    useEffect(() => {
+        setPendingHref(null);
+    }, [pathname]);
 
     const tabs = [
         {
@@ -64,24 +71,43 @@ export function MobileBottomNav() {
         >
             <div className="grid grid-cols-6 h-16 max-w-2xl mx-auto px-1 md:px-2">
                 {tabs.map((tab) => {
-                    const isActive = tab.match(pathname);
+                    const isRouteActive = tab.match(pathname);
+                    const isPending = pendingHref === tab.href;
+                    const isActive = pendingHref ? isPending : isRouteActive;
                     const Icon = tab.icon;
                     return (
                         <Link
                             key={tab.href}
                             href={tab.href}
-                            onClick={() => triggerHaptic("tap")}
+                            prefetch={true}
+                            onClick={() => {
+                                triggerHaptic("tap");
+                                if (!isRouteActive) {
+                                    setPendingHref(tab.href);
+                                }
+                            }}
                             className={cn(
-                                "flex flex-col items-center justify-center gap-1 rounded-xl transition-all relative md:my-1",
+                                "flex flex-col items-center justify-center gap-1 rounded-xl transition-all duration-150 relative md:my-1 active:scale-95",
                                 isActive
                                     ? "text-primary font-bold md:bg-primary/12"
                                     : "text-muted-foreground hover:text-foreground md:hover:bg-white/[0.04]"
                             )}
                         >
                             {isActive && (
-                                <span className="absolute top-0 md:hidden w-8 h-0.5 rounded-full bg-primary" />
+                                <span
+                                    className={cn(
+                                        "absolute top-0 md:hidden w-8 h-0.5 rounded-full bg-primary",
+                                        isPending && "animate-pulse"
+                                    )}
+                                />
                             )}
-                            <Icon className={cn("h-5 w-5 transition-transform", isActive && "scale-110")} />
+                            <Icon
+                                className={cn(
+                                    "h-5 w-5 transition-transform duration-150",
+                                    isActive && "scale-110",
+                                    isPending && "opacity-75"
+                                )}
+                            />
                             <span className="text-[10px] tracking-tight leading-none truncate max-w-full px-0.5">
                                 {tab.label}
                             </span>

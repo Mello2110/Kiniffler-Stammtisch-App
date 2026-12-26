@@ -48,10 +48,6 @@ export default function CashPage() {
     const qMembers = useMemo(() => query(clubCollection("members"), orderBy("name", "asc")), [clubId, clubCollection]);
     const { data: members, loading: membersLoading } = useFirestoreQuery<Member>(qMembers);
 
-    // Fetch penalties (All for grouped view, club-scoped)
-    const qPenalties = useMemo(() => query(clubCollection("penalties"), orderBy("createdAt", "desc")), [clubId, clubCollection]);
-    useFirestoreQuery<Penalty>(qPenalties);
-
     // Fetch all ledgers for transaction history
     const { entries: allLedgers } = useAllLedgers();
 

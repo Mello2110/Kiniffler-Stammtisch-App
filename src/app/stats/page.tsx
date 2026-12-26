@@ -9,10 +9,27 @@ import { PointsMatrix } from "@/components/stats/PointsMatrix";
 import { matchesDiscipline } from "@/lib/seasonPoints";
 import { Loader2, Trophy, BarChart3, Award, Dices, Flame, CircleDot, Layers } from "lucide-react";
 import type { GameDisciplineId, Member, PointEntry } from "@/types";
+import dynamic from "next/dynamic";
 import { EditableHeader } from "@/components/common/EditableHeader";
 import { cn } from "@/lib/utils";
-import StatistikenPage from "@/app/statistiken/page";
-import HallOfFamePage from "@/app/hall-of-fame/page";
+
+const StatistikenPage = dynamic(() => import("@/app/statistiken/page"), {
+    ssr: false,
+    loading: () => (
+        <div className="flex justify-center py-16">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        </div>
+    ),
+});
+
+const HallOfFamePage = dynamic(() => import("@/app/hall-of-fame/page"), {
+    ssr: false,
+    loading: () => (
+        <div className="flex justify-center py-16">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        </div>
+    ),
+});
 
 type StatsHubTab = "season" | "analytics" | "hall-of-fame";
 type DisciplineFilter = GameDisciplineId | "all";

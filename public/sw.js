@@ -18,9 +18,9 @@ const messaging = firebase.messaging();
 // ============================================
 // CACHING STRATEGY
 // ============================================
-// v10: Force clear all old caches to flush stale avatar JS bundles.
+// v17: Serve immutable /_next/static/* chunks cache-first for instant route switching.
 // NEVER cache page HTML (navigation requests).
-const CACHE_NAME = 'kp-v16';
+const CACHE_NAME = 'kp-v17';
 const STATIC_ASSETS = [
     '/manifest.json',
     '/icon-192.png',
@@ -55,7 +55,7 @@ self.addEventListener('activate', (event) => {
 });
 
 // ============================================
-// FETCH — network only for pages, network-first for assets
+// FETCH — network only for pages, cache-first for immutable /_next/static/*
 // ============================================
 self.addEventListener('fetch', (event) => {
     if (event.request.method !== 'GET') return;
@@ -70,7 +70,24 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Static assets (_next/static, images, etc.): network first, cache fallback
+    // Immutable Next.js content-hashed chunks (/_next/static/*): CACHE-FIRST for instant page transitions
+    if (event.request.url.includes('/_next/static/')) {
+        event.respondWith(
+            caches.match(event.request).then((cached) => {
+                if (cached) return cached;
+                return fetch(event.request).then((response) => {
+                    if (response && response.status === 200 && response.type === 'basic') {
+                        const clone = response.clone();
+                        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+                    }
+                    return response;
+                });
+            })
+        );
+        return;
+    }
+
+    // Other same-origin assets: network first, cache fallback
     event.respondWith(
         fetch(event.request)
             .then((response) => {

@@ -25,9 +25,15 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useFirestoreDocument } from "@/hooks/useFirestoreDocument";
 import { ClubLogo } from "@/components/common/ClubLogo";
-import { MemberAvatar } from "@/components/common/MemberAvatar";
 import { triggerHaptic } from "@/lib/haptics";
 import type { Member } from "@/types";
+
+function getInitials(name: string): string {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length > 1) return (parts[0][0] + parts[1][0]).toUpperCase();
+    if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
+    return "";
+}
 
 type OpenMenu = "club" | "account" | null;
 
@@ -142,18 +148,13 @@ export function Navbar() {
 
     const hasMultipleClubs = availableClubs.length > 1;
     const displayName = currentMember?.name || user?.displayName || (language === "de" ? "Mitglied" : "Member");
+    const initials = getInitials(currentMember?.name || user?.displayName || "");
 
     return (
         <header
             ref={headerRef}
-            className="sticky top-0 z-40 w-full border-b border-white/[0.08] bg-background/80 backdrop-blur-xl pt-[env(safe-area-inset-top)] xl:hidden"
+            className="sticky top-0 z-40 w-full border-b border-border/80 bg-background/95 backdrop-blur-md pt-[env(safe-area-inset-top)] xl:hidden"
         >
-            {/* Subtle primary accent sheen along the bottom edge */}
-            <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-primary/40 to-transparent"
-            />
-
             <div className="relative mx-auto flex h-14 md:h-16 w-full max-w-7xl items-center justify-between gap-2 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:px-5 lg:px-6">
                 {/* LEFT: Back navigation on sub-routes, or Club brand / switcher on main tabs */}
                 <div className="relative flex items-center min-w-0 flex-1 md:flex-initial">
@@ -254,7 +255,7 @@ export function Navbar() {
                     </div>
                 )}
 
-                {/* RIGHT: Personal Avatar & Account Popover */}
+                {/* RIGHT: Theme-Adaptive Account Trigger & Popover */}
                 <div className="relative flex items-center shrink-0">
                     <button
                         type="button"
@@ -266,52 +267,36 @@ export function Navbar() {
                         aria-expanded={openMenu === "account"}
                         aria-label={language === "de" ? "Konto-Menü öffnen" : language === "pl" ? "Otwórz menu konta" : "Open account menu"}
                         className={cn(
-                            "group flex h-11 w-11 items-center justify-center rounded-full transition-all cursor-pointer",
+                            "group flex h-11 w-11 items-center justify-center rounded-full transition-all cursor-pointer active:scale-95",
                             openMenu === "account"
                                 ? "bg-primary/20"
-                                : "hover:bg-white/[0.06] active:bg-primary/15"
+                                : "hover:bg-primary/10 active:bg-primary/20"
                         )}
                     >
-                        {currentMember ? (
-                            <MemberAvatar
-                                member={currentMember}
-                                size="sm"
-                                className={cn(
-                                    "h-8 w-8 text-xs ring-2 transition-all",
-                                    openMenu === "account"
-                                        ? "ring-primary"
-                                        : "ring-white/15 group-hover:ring-primary/60"
-                                )}
-                            />
-                        ) : (
-                            <span
-                                className={cn(
-                                    "flex h-8 w-8 items-center justify-center rounded-full bg-primary/15 text-primary ring-2 transition-all",
-                                    openMenu === "account"
-                                        ? "ring-primary"
-                                        : "ring-white/15 group-hover:ring-primary/60"
-                                )}
-                            >
-                                <User className="h-4 w-4" />
-                            </span>
-                        )}
+                        <span
+                            className={cn(
+                                "flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold uppercase tracking-wider select-none transition-all",
+                                "bg-gradient-to-br from-primary/35 via-primary/20 to-accent/15 text-[#F5F0EB]",
+                                openMenu === "account"
+                                    ? "border-primary ring-2 ring-primary/35"
+                                    : "border-primary/45 group-hover:border-primary/80"
+                            )}
+                        >
+                            {initials ? initials : <User className="h-4 w-4 text-primary" />}
+                        </span>
                     </button>
 
                     {/* Account Popover */}
                     {openMenu === "account" && (
                         <div
                             role="menu"
-                            className="absolute right-0 top-full mt-2 w-60 rounded-2xl border border-white/12 bg-card/95 backdrop-blur-2xl shadow-2xl shadow-black/60 p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150"
+                            className="absolute right-0 top-full mt-2 w-60 rounded-2xl border border-primary/25 bg-card/98 backdrop-blur-2xl shadow-2xl shadow-black/60 p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150"
                         >
-                            {/* Identity Header */}
-                            <div className="flex items-center gap-2.5 px-3 py-2.5 border-b border-white/10 mb-1">
-                                {currentMember ? (
-                                    <MemberAvatar member={currentMember} size="sm" className="h-9 w-9 text-xs shrink-0" />
-                                ) : (
-                                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-                                        <User className="h-4 w-4" />
-                                    </div>
-                                )}
+                            {/* Identity Header (Theme-Adaptive) */}
+                            <div className="flex items-center gap-2.5 px-3 py-2.5 border-b border-border/70 mb-1">
+                                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-gradient-to-br from-primary/35 via-primary/20 to-accent/15 text-xs font-bold uppercase tracking-wider text-[#F5F0EB] select-none">
+                                    {initials ? initials : <User className="h-4 w-4 text-primary" />}
+                                </div>
                                 <div className="min-w-0 flex-1">
                                     <div className="text-sm font-bold text-[#F5F0EB] truncate">
                                         {displayName}
