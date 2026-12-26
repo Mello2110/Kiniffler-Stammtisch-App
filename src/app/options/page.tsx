@@ -357,7 +357,7 @@ export default function OptionsPage() {
                                     await Promise.all(cacheKeys.map(key => caches.delete(key)));
 
                                     alert("Reset erfolgreich! Die Seite lädt jetzt neu.");
-                                    window.location.reload();
+                                    window.location.replace(window.location.pathname + "?v=" + Date.now());
                                 } catch (e) {
                                     alert("Fehler: " + e);
                                 }

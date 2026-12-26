@@ -8,6 +8,7 @@ import {
     ChevronsUpDown,
     Check,
     User,
+    UserRound,
     LogOut,
     MessageSquarePlus,
     ShieldCheck,
@@ -27,13 +28,6 @@ import { useFirestoreDocument } from "@/hooks/useFirestoreDocument";
 import { ClubLogo } from "@/components/common/ClubLogo";
 import { triggerHaptic } from "@/lib/haptics";
 import type { Member } from "@/types";
-
-function getInitials(name: string): string {
-    const parts = name.trim().split(/\s+/).filter(Boolean);
-    if (parts.length > 1) return (parts[0][0] + parts[1][0]).toUpperCase();
-    if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
-    return "";
-}
 
 type OpenMenu = "club" | "account" | null;
 
@@ -148,7 +142,6 @@ export function Navbar() {
 
     const hasMultipleClubs = availableClubs.length > 1;
     const displayName = currentMember?.name || user?.displayName || (language === "de" ? "Mitglied" : "Member");
-    const initials = getInitials(currentMember?.name || user?.displayName || "");
 
     return (
         <header
@@ -275,14 +268,13 @@ export function Navbar() {
                     >
                         <span
                             className={cn(
-                                "flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold uppercase tracking-wider select-none transition-all",
-                                "bg-gradient-to-br from-primary/35 via-primary/20 to-accent/15 text-[#F5F0EB]",
+                                "flex h-9 w-9 items-center justify-center rounded-xl border transition-all",
                                 openMenu === "account"
-                                    ? "border-primary ring-2 ring-primary/35"
-                                    : "border-primary/45 group-hover:border-primary/80"
+                                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                                    : "bg-primary/15 text-primary border-primary/35 group-hover:bg-primary/25 group-hover:border-primary/60"
                             )}
                         >
-                            {initials ? initials : <User className="h-4 w-4 text-primary" />}
+                            <UserRound className="h-4.5 w-4.5" />
                         </span>
                     </button>
 
@@ -294,8 +286,8 @@ export function Navbar() {
                         >
                             {/* Identity Header (Theme-Adaptive) */}
                             <div className="flex items-center gap-2.5 px-3 py-2.5 border-b border-border/70 mb-1">
-                                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-gradient-to-br from-primary/35 via-primary/20 to-accent/15 text-xs font-bold uppercase tracking-wider text-[#F5F0EB] select-none">
-                                    {initials ? initials : <User className="h-4 w-4 text-primary" />}
+                                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-primary/35 bg-primary/15 text-primary select-none">
+                                    <UserRound className="h-4.5 w-4.5" />
                                 </div>
                                 <div className="min-w-0 flex-1">
                                     <div className="text-sm font-bold text-[#F5F0EB] truncate">

@@ -18,9 +18,9 @@ const messaging = firebase.messaging();
 // ============================================
 // CACHING STRATEGY
 // ============================================
-// v17: Serve immutable /_next/static/* chunks cache-first for instant route switching.
+// v18: Bust stale HTML/cache after Firebase Cache-Control fix.
 // NEVER cache page HTML (navigation requests).
-const CACHE_NAME = 'kp-v17';
+const CACHE_NAME = 'kp-v18';
 const STATIC_ASSETS = [
     '/manifest.json',
     '/icon-192.png',
