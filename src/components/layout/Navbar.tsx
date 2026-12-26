@@ -146,9 +146,9 @@ export function Navbar() {
     return (
         <header
             ref={headerRef}
-            className="sticky top-0 z-40 w-full border-b border-border/80 bg-background/95 backdrop-blur-md pt-[env(safe-area-inset-top)] xl:hidden"
+            className="sticky top-0 z-40 w-full border-b border-border/80 bg-background pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-1 xl:hidden"
         >
-            <div className="relative mx-auto flex h-14 md:h-16 w-full max-w-7xl items-center justify-between gap-2 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:px-5 lg:px-6">
+            <div className="relative mx-auto flex h-13 md:h-15 w-full max-w-7xl items-center justify-between gap-2 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:px-5 lg:px-6">
                 {/* LEFT: Back navigation on sub-routes, or Club brand / switcher on main tabs */}
                 <div className="relative flex items-center min-w-0 flex-1 md:flex-initial">
                     {subRoute ? (
